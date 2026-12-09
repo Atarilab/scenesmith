@@ -37,6 +37,13 @@ def run_local(cfg: DictConfig):
     register_resolvers()
     OmegaConf.resolve(cfg)
 
+    scene_backend = cfg.openai.get("scene_backend", "openai")
+    os.environ["SCENESMITH_SCENE_BACKEND"] = scene_backend
+    if scene_backend == "codex":
+        from agents import set_tracing_disabled
+
+        set_tracing_disabled(True)
+
     # Get yaml names.
     hydra_cfg = hydra.core.hydra_config.HydraConfig.get()
     cfg_choice = OmegaConf.to_container(hydra_cfg.runtime.choices)

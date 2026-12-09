@@ -9,6 +9,7 @@ This module generates Drake-compatible SDF files with:
 Also provides rescale_sdf() for in-place uniform scaling of SDF files.
 """
 
+import json
 import logging
 import xml.etree.ElementTree as ET
 
@@ -17,9 +18,9 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from scenesmith.agent_utils.materials import get_friction
+from scenesmith.agent_utils.materials import get_contact_properties
 from scenesmith.agent_utils.mesh_physics_analyzer import MeshPhysicsAnalysis
-from scenesmith.utils.inertia_utils import fix_sdf_file_inertia
+from scenesmith.utils.inertia_utils import ensure_valid_inertia, fix_sdf_file_inertia
 from scenesmith.utils.sdf_utils import (
     parse_pose,
     parse_scale,
@@ -37,6 +38,104 @@ console_logger = logging.getLogger(__name__)
 YUP_TO_ZUP_TRANSFORM = np.array(
     [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
 )
+
+
+def compute_inertia_from_convex_pieces(
+    pieces_zup: list[trimesh.Trimesh],
+    mass: float,
+    min_inertia_floor: float = 1e-6,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute composite center-of-mass and inertia tensor from convex pieces.
+
+    Uses the parallel-axis theorem across closed, positive-volume convex hulls
+    (assumed uniform density matching total ``mass``). Serves as a guaranteed
+    physically valid fallback when the visual mesh is non-watertight or has
+    inverted normals.
+    """
+    valid_hulls: list[tuple[trimesh.Trimesh, float]] = []
+    for piece in pieces_zup:
+        try:
+            hull = piece.convex_hull
+            vol = float(abs(hull.volume))
+            if vol > 1e-12 and np.isfinite(hull.center_mass).all():
+                valid_hulls.append((hull, vol))
+        except Exception:
+            continue
+
+    if not valid_hulls:
+        # Box fallback using aggregate vertex bounds.
+        all_verts = np.vstack([p.vertices for p in pieces_zup if len(p.vertices) > 0])
+        com = all_verts.mean(axis=0)
+        extents = np.maximum(np.ptp(all_verts, axis=0), 1e-3)
+        ixx = mass * (extents[1] ** 2 + extents[2] ** 2) / 12.0
+        iyy = mass * (extents[0] ** 2 + extents[2] ** 2) / 12.0
+        izz = mass * (extents[0] ** 2 + extents[1] ** 2) / 12.0
+        tensor = np.diag([ixx, iyy, izz])
+        return com, _enforce_min_inertia_floor(tensor, mass, extents, min_inertia_floor)
+
+    total_vol = sum(vol for _, vol in valid_hulls)
+    com = sum((vol / total_vol) * hull.center_mass for hull, vol in valid_hulls)
+
+    inertia_total = np.zeros((3, 3), dtype=float)
+    all_extents = []
+    for hull, vol in valid_hulls:
+        piece_mass = mass * (vol / total_vol)
+        # Ensure outward normals so trimesh moment_inertia is positive.
+        if hull.volume < 0:
+            hull = hull.copy()
+            hull.invert()
+        piece_density = piece_mass / vol
+        I_piece = np.asarray(hull.moment_inertia, dtype=float) * piece_density
+        r = hull.center_mass - com
+        I_shifted = I_piece + piece_mass * (
+            float(np.dot(r, r)) * np.eye(3) - np.outer(r, r)
+        )
+        inertia_total += I_shifted
+        all_extents.append(hull.extents)
+
+    all_verts = np.vstack([h.vertices for h, _ in valid_hulls])
+    extents = np.maximum(np.ptp(all_verts, axis=0), 1e-3)
+    inertia_total = ensure_valid_inertia(inertia_total)
+    return com, _enforce_min_inertia_floor(
+        inertia_total, mass, extents, min_inertia_floor
+    )
+
+
+def _enforce_min_inertia_floor(
+    inertia_tensor: np.ndarray,
+    mass: float,
+    extents: np.ndarray,
+    min_inertia_floor: float = 1e-6,
+) -> np.ndarray:
+    """Clamp eigenvalues above a physically safe floor for MuJoCo/PhysX stability."""
+    eigenvalues, eigenvectors = np.linalg.eigh(inertia_tensor)
+    min_extent = float(max(np.min(extents), 1e-3))
+    floor = max(min_inertia_floor, 0.01 * mass * (min_extent**2))
+    if np.all(eigenvalues >= floor):
+        return ensure_valid_inertia(inertia_tensor)
+    clamped = np.maximum(eigenvalues, floor)
+    reconstructed = eigenvectors @ np.diag(clamped) @ eigenvectors.T
+    reconstructed = 0.5 * (reconstructed + reconstructed.T)
+    return ensure_valid_inertia(reconstructed)
+
+
+def add_surface_contact_properties(
+    collision_elem: ET.Element, material: str
+) -> None:
+    """Attach standard SDFormat 1.7 friction and bounce properties to a collision."""
+    props = get_contact_properties(material)
+    surface = ET.SubElement(collision_elem, "surface")
+
+    friction_elem = ET.SubElement(surface, "friction")
+    ode = ET.SubElement(friction_elem, "ode")
+    ET.SubElement(ode, "mu").text = f"{props.friction:.3f}"
+    ET.SubElement(ode, "mu2").text = f"{props.dynamic_friction:.3f}"
+
+    torsional = ET.SubElement(friction_elem, "torsional")
+    ET.SubElement(torsional, "coefficient").text = f"{props.torsional_friction:.5f}"
+
+    bounce = ET.SubElement(surface, "bounce")
+    ET.SubElement(bounce, "restitution_coefficient").text = f"{props.restitution:.3f}"
 
 
 def generate_drake_sdf(
@@ -95,6 +194,13 @@ def generate_drake_sdf(
     # properties must also be in Z-up to match.
     visual_mesh.apply_transform(YUP_TO_ZUP_TRANSFORM)
 
+    # Prepare Z-up copies of collision pieces (do not mutate caller's meshes).
+    collision_pieces_zup: list[trimesh.Trimesh] = []
+    for piece in collision_pieces:
+        piece_zup = piece.copy()
+        piece_zup.apply_transform(YUP_TO_ZUP_TRANSFORM)
+        collision_pieces_zup.append(piece_zup)
+
     # Calculate inertial properties.
     mass = physics_analysis.mass_kg
 
@@ -102,48 +208,50 @@ def generate_drake_sdf(
     if mass <= 0:
         raise ValueError(f"Mass must be positive, got {mass}")
 
-    # Get volume and validate.
+    # Compute inertia tensor from visual mesh when watertight & valid; otherwise
+    # fall back to the parallel-axis composite of convex collision pieces so we
+    # NEVER omit <inertia> (which would make Drake/MuJoCo/PhysX default to I=1).
+    inertia_source = "visual_mesh"
+    inertia_tensor: np.ndarray | None = None
+    center_of_mass: np.ndarray | None = None
+
     volume = visual_mesh.volume
     if volume <= 0:
-        # Try fixing normals - some assets have inverted normals causing negative volume.
         console_logger.warning(
-            f"Mesh '{asset_name}' has negative volume ({volume:.6f}), "
+            f"Mesh '{asset_name}' has non-positive volume ({volume:.6f}), "
             f"attempting to fix normals..."
         )
         visual_mesh.fix_normals()
         volume = visual_mesh.volume
-        if volume <= 0:
-            # Still negative - use absolute value. Mass from VLM is correct,
-            # we just need the magnitude for density calculation.
-            console_logger.warning(
-                f"Mesh '{asset_name}' still has negative volume ({volume:.6f}) "
-                f"after normal fix. Using absolute value."
+
+    if visual_mesh.is_watertight and volume > 1e-12:
+        density = mass / volume
+        candidate_tensor = np.asarray(visual_mesh.moment_inertia, dtype=float) * density
+        candidate_com = np.asarray(visual_mesh.center_mass, dtype=float)
+        if (
+            np.isfinite(candidate_tensor).all()
+            and np.isfinite(candidate_com).all()
+            and np.all(np.linalg.eigvalsh(candidate_tensor) > 0)
+        ):
+            extents = np.maximum(visual_mesh.extents, 1e-3)
+            inertia_tensor = _enforce_min_inertia_floor(
+                candidate_tensor, mass=mass, extents=extents
             )
-            volume = abs(volume)
+            center_of_mass = candidate_com
 
-    density = mass / volume
-
-    # Get inertia tensor from trimesh (assumes uniform density).
-    # trimesh returns moment of inertia; we need to scale by density.
-    inertia_tensor = visual_mesh.moment_inertia * density
-
-    # Validate inertia tensor has positive eigenvalues.
-    # If invalid (e.g., from inverted mesh normals), set to None to omit from SDF.
-    eigenvalues = np.linalg.eigvals(inertia_tensor)
-    if np.any(eigenvalues < 0):
+    if inertia_tensor is None or center_of_mass is None:
         console_logger.warning(
-            f"Computed inertia tensor for '{asset_name}' has negative eigenvalues "
-            f"[{eigenvalues[0]:.3f}, {eigenvalues[1]:.3f}, {eigenvalues[2]:.3f}]. "
-            f"This indicates inverted mesh geometry. "
-            f"Using mass={mass:.3f}kg but omitting inertia tensor."
+            f"Visual mesh inertia invalid or non-watertight for '{asset_name}'; "
+            f"computing composite inertia from {len(collision_pieces_zup)} convex pieces."
         )
-        inertia_tensor = None  # Signal to omit tensor in SDF.
+        center_of_mass, inertia_tensor = compute_inertia_from_convex_pieces(
+            pieces_zup=collision_pieces_zup,
+            mass=mass,
+        )
+        inertia_source = "convex_pieces_fallback"
 
-    # Get center of mass.
-    center_of_mass = visual_mesh.center_mass
-
-    # Get friction coefficient for material.
-    friction = get_friction(physics_analysis.material)
+    # Get contact properties for material.
+    contact_props = get_contact_properties(physics_analysis.material)
 
     # Create SDF XML structure.
     sdf = ET.Element("sdf", version="1.7")
@@ -165,17 +273,14 @@ def generate_drake_sdf(
         f"{center_of_mass[2]:.6f} 0 0 0"
     )
 
-    # Inertia tensor (only include if valid).
-    if inertia_tensor is not None:
-        inertia = ET.SubElement(inertial, "inertia")
-        ET.SubElement(inertia, "ixx").text = f"{inertia_tensor[0, 0]:.6e}"
-        ET.SubElement(inertia, "iyy").text = f"{inertia_tensor[1, 1]:.6e}"
-        ET.SubElement(inertia, "izz").text = f"{inertia_tensor[2, 2]:.6e}"
-        ET.SubElement(inertia, "ixy").text = f"{inertia_tensor[0, 1]:.6e}"
-        ET.SubElement(inertia, "ixz").text = f"{inertia_tensor[0, 2]:.6e}"
-        ET.SubElement(inertia, "iyz").text = f"{inertia_tensor[1, 2]:.6e}"
-    # If inertia_tensor is None, omit the <inertia> tag entirely.
-    # Drake will use default values (I_xx=I_yy=I_zz=1.0, products=0.0).
+    # Always write validated inertia tensor.
+    inertia = ET.SubElement(inertial, "inertia")
+    ET.SubElement(inertia, "ixx").text = f"{inertia_tensor[0, 0]:.6e}"
+    ET.SubElement(inertia, "iyy").text = f"{inertia_tensor[1, 1]:.6e}"
+    ET.SubElement(inertia, "izz").text = f"{inertia_tensor[2, 2]:.6e}"
+    ET.SubElement(inertia, "ixy").text = f"{inertia_tensor[0, 1]:.6e}"
+    ET.SubElement(inertia, "ixz").text = f"{inertia_tensor[0, 2]:.6e}"
+    ET.SubElement(inertia, "iyz").text = f"{inertia_tensor[1, 2]:.6e}"
 
     # Visual geometry (external mesh reference).
     visual = ET.SubElement(link, "visual", name="visual")
@@ -188,17 +293,11 @@ def generate_drake_sdf(
     visual_uri.text = mesh_filename
 
     # Collision geometry (convex pieces).
-    for i, piece in enumerate(collision_pieces):
+    for i, piece_zup in enumerate(collision_pieces_zup):
         collision = ET.SubElement(link, "collision", name=f"collision_{i}")
 
-        # Add friction properties.
-        surface = ET.SubElement(collision, "surface")
-        friction_elem = ET.SubElement(surface, "friction")
-        ode = ET.SubElement(friction_elem, "ode")
-        mu = ET.SubElement(ode, "mu")
-        mu.text = f"{friction:.3f}"
-        mu2 = ET.SubElement(ode, "mu2")
-        mu2.text = f"{friction:.3f}"
+        # Add full SDFormat 1.7 friction & bounce properties.
+        add_surface_contact_properties(collision, physics_analysis.material)
 
         # Collision geometry (convex mesh).
         collision_geom = ET.SubElement(collision, "geometry")
@@ -208,14 +307,8 @@ def generate_drake_sdf(
         collision_mesh_filename = f"{asset_name}_collision_{i}.obj"
         collision_mesh_path = output_path.parent / collision_mesh_filename
 
-        # Transform collision piece from Y-up to Z-up before exporting.
-        # Drake automatically converts Y-up GLTF visual meshes to Z-up on load,
-        # but does NOT convert OBJ collision meshes. We must export OBJ in Z-up
-        # to match the visual mesh coordinate system.
-        piece.apply_transform(YUP_TO_ZUP_TRANSFORM)
-
-        # Export collision piece.
-        piece.export(collision_mesh_path)
+        # Export collision piece (already transformed from Y-up to Z-up).
+        piece_zup.export(collision_mesh_path)
 
         # Reference in SDF.
         collision_uri = ET.SubElement(collision_mesh_elem, "uri")
@@ -242,6 +335,29 @@ def generate_drake_sdf(
 
     # Fix any inertia tensors that violate the triangle inequality.
     fix_sdf_file_inertia(output_path)
+
+    # Write companion physics_metadata.json alongside the SDF for downstream
+    # MuJoCo/Isaac Lab USD material authoring, photoreal Blender look-dev, and
+    # robot planning manifests.
+    physics_meta = {
+        "asset_name": asset_name,
+        "material": contact_props.name,
+        "raw_material": physics_analysis.material,
+        "mass_kg": float(mass),
+        "mass_range_kg": [float(v) for v in physics_analysis.mass_range_kg],
+        "inertia_source": inertia_source,
+        "num_collision_pieces": len(collision_pieces_zup),
+        "contact": {
+            "friction": contact_props.friction,
+            "static_friction": contact_props.static_friction,
+            "dynamic_friction": contact_props.dynamic_friction,
+            "restitution": contact_props.restitution,
+            "torsional_friction": contact_props.torsional_friction,
+            "rolling_friction": contact_props.rolling_friction,
+        },
+    }
+    meta_path = output_path.parent / "physics_metadata.json"
+    meta_path.write_text(json.dumps(physics_meta, indent=2) + "\n", encoding="utf-8")
 
     console_logger.info(f"Generated Drake SDF: {output_path}")
 

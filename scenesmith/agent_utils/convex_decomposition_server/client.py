@@ -65,6 +65,9 @@ class ConvexDecompositionClient:
         fill_mode: str = "flood",
         min_edge_length: int = 2,
         find_best_plane: bool = False,
+        # Post-decomposition collider conditioning parameters.
+        physx_max_vertices_per_hull: int | None = None,
+        surface_fit_tolerance_m: float | None = None,
     ) -> list[trimesh.Trimesh]:
         """Generate collision geometry via HTTP request to decomposition server.
 
@@ -150,6 +153,11 @@ class ConvexDecompositionClient:
                     "find_best_plane": find_best_plane,
                 }
             )
+
+        if physx_max_vertices_per_hull is not None:
+            payload["physx_max_vertices_per_hull"] = physx_max_vertices_per_hull
+        if surface_fit_tolerance_m is not None:
+            payload["surface_fit_tolerance_m"] = surface_fit_tolerance_m
 
         console_logger.debug(
             f"Requesting collision geometry for {mesh_path.name} (method={method})"

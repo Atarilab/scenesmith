@@ -1,5 +1,6 @@
 import base64
 import logging
+import mimetypes
 import os
 import time
 
@@ -14,6 +15,7 @@ from omegaconf import DictConfig
 from openai import OpenAI
 from PIL import Image
 
+from scenesmith.agent_utils.codex_image_generation import generate_codex_image
 from scenesmith.prompts import PROMPTS_DATA_DIR
 from scenesmith.prompts.manager import PromptManager
 from scenesmith.prompts.registry import ImageGenerationPrompts
@@ -117,27 +119,87 @@ class BaseImageGenerator(ABC):
 
 
 class OpenAIImageGenerator(BaseImageGenerator):
-    """Image generation using OpenAI gpt-image-1.5 via the Images API."""
+    """Image generation through Codex, Responses, or the Images API."""
 
-    def __init__(self, client: OpenAI | None = None, quality: str = "low"):
+    def __init__(
+        self,
+        client: OpenAI | None = None,
+        quality: str = "low",
+        responses_model: str | None = None,
+        codex_model: str | None = None,
+    ):
         """Initialize the generator.
 
         Args:
             client: Optional OpenAI client to reuse. If None, creates a new one.
             quality: Image quality. Options: "auto", "low", "medium", "high".
+            responses_model: Model that directs the Responses image generation tool.
+            codex_model: Model to use through the signed-in Codex CLI.
 
         Raises:
             ValueError: If OPENAI_API_KEY environment variable is not set.
         """
-        if client is None and not os.environ.get("OPENAI_API_KEY"):
+        if (
+            codex_model is None
+            and client is None
+            and not os.environ.get("OPENAI_API_KEY")
+        ):
             raise ValueError(
                 "OPENAI_API_KEY environment variable is required for OpenAI image "
                 "generation. Set it with: export OPENAI_API_KEY='your-key'"
             )
-        self.client = client or OpenAI()
+        self.client = client or (OpenAI() if codex_model is None else None)
         self.prompt_manager = PromptManager(prompts_dir=PROMPTS_DATA_DIR)
         self.image_quality = quality
         self.model = "gpt-image-1.5"
+        self.responses_model = responses_model
+        self.codex_model = codex_model
+
+    def _generate_with_responses(
+        self,
+        prompt: str,
+        output_path: Path,
+        size: str,
+        reference_image_path: Path | None = None,
+    ) -> None:
+        content = [{"type": "input_text", "text": prompt}]
+        if reference_image_path is not None:
+            mime_type = mimetypes.guess_type(reference_image_path)[0] or "image/png"
+            encoded = base64.b64encode(reference_image_path.read_bytes()).decode(
+                "ascii"
+            )
+            content.append(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:{mime_type};base64,{encoded}",
+                }
+            )
+        response = self.client.responses.create(
+            model=self.responses_model,
+            input=[{"role": "user", "content": content}],
+            tools=[
+                {
+                    "type": "image_generation",
+                    "model": "gpt-image-2.5-sunburst",
+                    "action": "edit"
+                    if reference_image_path is not None
+                    else "generate",
+                    "size": size,
+                    "quality": self.image_quality,
+                    "background": "opaque",
+                    "output_format": "png",
+                }
+            ],
+            tool_choice={"type": "image_generation"},
+            store=False,
+        )
+        for item in response.output:
+            if item.type == "image_generation_call" and item.result:
+                output_path.write_bytes(base64.b64decode(item.result))
+                return
+        raise ValueError(
+            f"No image returned by {self.responses_model} for {output_path}"
+        )
 
     def generate_images(
         self,
@@ -147,7 +209,7 @@ class OpenAIImageGenerator(BaseImageGenerator):
         size: str | None = None,
         labels: list[str] | None = None,
     ) -> None:
-        """Generate multiple images in parallel using gpt-image-1.5.
+        """Generate multiple images in parallel.
 
         Args:
             style_prompt: The style context for the images.
@@ -165,7 +227,8 @@ class OpenAIImageGenerator(BaseImageGenerator):
         effective_labels = labels if labels else object_descriptions
 
         console_logger.info(
-            f"Generating {len(object_descriptions)} images (OpenAI gpt-image-1.5)"
+            f"Generating {len(object_descriptions)} images "
+            f"(OpenAI {self.codex_model or self.responses_model or self.model})"
         )
 
         def generate_single_image(
@@ -177,22 +240,27 @@ class OpenAIImageGenerator(BaseImageGenerator):
                 style_prompt=style_prompt,
             )
             start_time = time.time()
-            response = self.client.images.generate(
-                model=self.model,
-                prompt=prompt,
-                size=image_size,
-                n=1,
-                output_format="png",
-                quality=self.image_quality,
-                background="opaque",
-                moderation="low",
-            )
+            if self.codex_model:
+                generate_codex_image(self.codex_model, prompt, output_path, image_size)
+            elif self.responses_model:
+                self._generate_with_responses(prompt, output_path, image_size)
+            else:
+                response = self.client.images.generate(
+                    model=self.model,
+                    prompt=prompt,
+                    size=image_size,
+                    n=1,
+                    output_format="png",
+                    quality=self.image_quality,
+                    background="opaque",
+                    moderation="low",
+                )
+                _extract_and_save_openai_image(
+                    response=response, output_path=output_path, description=description
+                )
             end_time = time.time()
             console_logger.info(
                 f"Generated image for {label} in {end_time - start_time:.2f} seconds."
-            )
-            _extract_and_save_openai_image(
-                response=response, output_path=output_path, description=description
             )
 
         # Generate all images concurrently.
@@ -259,9 +327,7 @@ class OpenAIImageGenerator(BaseImageGenerator):
     ) -> Path:
         """Edit an existing image with the given prompt.
 
-        Uses OpenAI images.edit() API to modify a reference image based on
-        the prompt. This is the core editing logic used by context image
-        generation methods.
+        This is the core editing logic used by context image generation.
 
         Args:
             prompt: The editing instruction for the image.
@@ -277,6 +343,24 @@ class OpenAIImageGenerator(BaseImageGenerator):
         console_logger.info(f"Editing image {reference_image_path} (OpenAI)")
 
         start_time = time.time()
+        if self.codex_model:
+            generate_codex_image(
+                self.codex_model, prompt, output_path, size, reference_image_path
+            )
+            console_logger.info(
+                f"Edited image in {time.time() - start_time:.2f} seconds"
+            )
+            return output_path
+
+        if self.responses_model:
+            self._generate_with_responses(
+                prompt, output_path, size, reference_image_path
+            )
+            console_logger.info(
+                f"Edited image in {time.time() - start_time:.2f} seconds"
+            )
+            return output_path
+
         with open(reference_image_path, "rb") as image_file:
             response = self.client.images.edit(
                 model=self.model, image=image_file, prompt=prompt, size=size
@@ -578,9 +662,10 @@ def create_image_generator(backend: str, config: DictConfig) -> BaseImageGenerat
     """Factory function to create the appropriate image generator.
 
     Args:
-        backend: Backend to use ("openai" or "gemini").
+        backend: Backend to use ("codex", "openai", or "gemini").
         config: Configuration object with backend-specific settings.
             Expected structure:
+            - config.codex.model (for the signed-in Codex client)
             - config.openai.quality (for openai backend)
             - config.gemini.aspect_ratio (for gemini backend)
             - config.gemini.image_size (for gemini backend)
@@ -591,8 +676,13 @@ def create_image_generator(backend: str, config: DictConfig) -> BaseImageGenerat
     Raises:
         ValueError: If unknown backend is specified.
     """
-    if backend == "openai":
-        return OpenAIImageGenerator(quality=config.openai.quality)
+    if backend == "codex":
+        return OpenAIImageGenerator(codex_model=config.codex.model)
+    elif backend == "openai":
+        return OpenAIImageGenerator(
+            quality=config.openai.quality,
+            responses_model=config.openai.get("responses_model"),
+        )
     elif backend == "gemini":
         return GeminiImageGenerator(
             aspect_ratio=config.gemini.aspect_ratio,

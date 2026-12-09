@@ -10,7 +10,7 @@ session_memory:
   # Summarize older turns via LLM (if false, just strip images).
   enable_summarization: true
   # Model for summarization ("agent" uses cfg.openai.model).
-  summarization_model: "gpt-5.2"
+  summarization_model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
   # Thinking effort for summarization ("none", "low", "medium", "high").
   summarization_thinking: "low"
   # Intra-turn observation stripping: strip images from older observe_scene outputs
@@ -105,13 +105,14 @@ asset_manager:
         # AI material generation fallback (when library retrieval fails)
         generator:
           enabled: true  # Enable as fallback when all retrieval candidates fail
-          backend: "openai"  # or "gemini" (uses image_generation config)
+          backend: "${oc.select:image_generation_backend,codex}"
           max_retries: 2  # Max AI generation attempts
           default_roughness: 128  # 0-255 grayscale for PBR roughness map
           texture_scale: 0.5  # Meters per tile for tileable textures
 
   # SAM3D backend configuration (only used when backend="sam3d")
   sam3d:
+    accelerated: "${oc.select:fast_sam3d,true}"
     # Path to SAM3 model checkpoint
     sam3_checkpoint: "external/checkpoints/sam3.pt"
     # Path to SAM 3D Objects pipeline config
@@ -161,14 +162,23 @@ asset_manager:
         enabled: true
         data_path: "data/artvip_sdf"
         embeddings_path: "data/artvip_sdf/embeddings"
+      articraft:
+        enabled: false
+        articraft_dir: "/home/ilyass/workspace/embody/third_party/Articraft"
+        provider: "claude-code"
+        model: "claude-opus-5-5"
+        effort: "high"
+        cache_dir: "data/articraft_cache"
+        use_textures: false
 
   # Image generation configuration
   image_generation:
-    # Backend: "openai" (gpt-image-1.5) or "gemini" (gemini-3-pro-image-preview)
-    # OpenAI requires OPENAI_API_KEY, Gemini requires GOOGLE_API_KEY
-    backend: "openai"
+    backend: "${oc.select:image_generation_backend,codex}"
+    codex:
+      model: "${oc.select:openai.image_model,gpt-6.2-astra}"
     # OpenAI-specific settings
     openai:
+      responses_model: "${oc.select:openai.image_model,gpt-6.2-astra}"
       # Quality parameter ("auto", "low", "medium", "high")
       quality: "low"
     # Gemini-specific settings
@@ -197,11 +207,22 @@ asset_manager:
   # EEVEE TAA samples for asset validation renders (mesh analysis, router validation).
   # Higher values = better quality but slower. Default 8 is a good balance.
   validation_taa_samples: 8
+  # Persistent cross-scene asset library for multi-scene scale.
+  asset_library:
+    enabled: false
+    library_dir: "data/asset_library"
+    reuse_probability: 0.70
+    max_variants_per_concept: 3
+    similarity_threshold: 0.80
+    max_scale_ratio: 1.35
 
 # Collision geometry configuration.
 collision_geometry:
   # Decomposition method: "coacd" or "vhacd"
   method: "vhacd"
+  # PhysX / MuJoCo convex hull conditioning limits (null = no override).
+  physx_max_vertices_per_hull: 64
+  surface_fit_tolerance_m: null
 
   # Port range for convex decomposition server (each worker gets its own port).
   server_port_range: [7100, 7450]
@@ -253,7 +274,7 @@ early_finish_min_score: 9
 
 # OpenAI model and reasoning configuration
 openai:
-  model: "gpt-5.2"
+  model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
   service_tier: ${openai.service_tier}
   # Vision detail level for image processing
   # Options: "low" (512x512, 65 tokens), "high" (detailed processing), "auto" (default)

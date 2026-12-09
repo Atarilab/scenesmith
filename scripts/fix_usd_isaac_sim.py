@@ -720,87 +720,27 @@ def fix_physics_layer(
     physics_usda_path: Path,
     articulated_collision_mode: str = "preserve",
 ) -> dict[str, int]:
-    """Fix physics in a Physics.usda file for Isaac Sim compatibility.
+    """Fix physics in a Physics.usda file for Isaac Sim & Isaac Lab compatibility."""
+    from scenesmith.sim_export.isaac_usd_repair import fix_physics_layer_for_isaac_lab
 
-    Opens the composed stage and fixes all objects. For articulated
-    objects, reparenting is applied across ALL sublayers (Physics,
-    Geometry, Materials) so mesh data and materials move with the prims.
-
-    Args:
-        physics_usda_path: Path to the Physics.usda file.
-
-    Returns:
-        Dict with counts of objects fixed per category.
-    """
-    stage = Usd.Stage.Open(str(physics_usda_path))
-    root_prim = stage.GetDefaultPrim()
-    if not root_prim:
-        raise RuntimeError(f"No default prim in {physics_usda_path}")
-
-    root_path = root_prim.GetPath()
-
-    # Find the Geometry scope.
-    geometry_path = root_path.AppendChild("Geometry")
-    geometry_prim = stage.GetPrimAtPath(geometry_path)
-    if not geometry_prim:
-        raise RuntimeError(f"No Geometry scope found at {geometry_path}")
-
-    # Collect ALL sublayers in the Payload directory for reparenting.
-    # The Payload dir contains Physics.usda, Geometry.usda, Materials.usda.
-    payload_dir = physics_usda_path.parent
-    all_layers: list[Sdf.Layer] = []
-    for usda_file in sorted(payload_dir.glob("*.usda")):
-        layer = Sdf.Layer.FindOrOpen(str(usda_file))
-        if layer:
-            all_layers.append(layer)
-
-    counts: dict[str, int] = {"static": 0, "dynamic": 0, "articulated": 0}
-
-    for wrapper_prim in geometry_prim.GetChildren():
-        category = classify_object(
-            wrapper_prim=wrapper_prim,
-            root_path=root_path,
-        )
-        counts[category] += 1
-
-        if category == "static":
-            fix_static_object(
-                stage=stage,
-                wrapper_prim=wrapper_prim,
-                root_path=root_path,
-            )
-        elif category == "dynamic":
-            fix_dynamic_object(
-                stage=stage,
-                wrapper_prim=wrapper_prim,
-            )
-        elif category == "articulated":
-            fix_articulated_object(
-                stage=stage,
-                wrapper_prim=wrapper_prim,
-                root_path=root_path,
-                all_layers=all_layers,
-            )
-
-    # Save ALL modified layers (Physics + Geometry + Materials).
-    stage.GetRootLayer().Save()
-    for layer in all_layers:
-        if layer.dirty:
-            layer.Save()
-
-    collision_counts = _apply_articulated_collision_mode(
+    full_counts = fix_physics_layer_for_isaac_lab(
         physics_usda_path=physics_usda_path,
-        collision_mode=articulated_collision_mode,
+        articulated_collision_mode=articulated_collision_mode,
     )
-
     console_logger.info(
         f"Fixed {physics_usda_path}: "
-        f"{counts['static']} static, "
-        f"{counts['dynamic']} dynamic, "
-        f"{counts['articulated']} articulated, "
-        f"{collision_counts['wrappers']} articulated wrapper(s) collision-regenerated"
+        f"{full_counts['static']} static, "
+        f"{full_counts['dynamic']} dynamic, "
+        f"{full_counts['articulated']} articulated, "
+        f"{full_counts['physics_materials_authored']} physics material(s), "
+        f"{full_counts['articulated_collision_wrappers']} articulated wrapper(s) "
+        "collision-regenerated"
     )
-    return counts
+    return {
+        "static": full_counts["static"],
+        "dynamic": full_counts["dynamic"],
+        "articulated": full_counts["articulated"],
+    }
 
 
 def _fix_single_scene(

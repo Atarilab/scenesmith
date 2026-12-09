@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 
 from scenesmith.agent_utils.room import ObjectType, RoomScene, SceneObject
@@ -124,13 +124,167 @@ def compute_reachability(scene: RoomScene, robot_width: float) -> ReachabilityRe
     )
 
 
-def _get_floor_polygon(scene: RoomScene) -> Polygon:
-    """Create floor polygon from room dimensions.
+def compute_walkable_polygon(
+    scene: RoomScene,
+    robot_width: float,
+    wall_clearance: float | None = None,
+) -> Polygon | MultiPolygon:
+    """Compute the 2D walkable free-space polygon for a robot footprint.
 
-    Floor is a rectangle from (0,0) to (length, width) in world coordinates.
+    Args:
+        scene: RoomScene containing room geometry and furniture.
+        robot_width: Robot footprint diameter/width in meters.
+        wall_clearance: Optional wall/boundary inset distance (defaults to
+            ``robot_width / 2`` plus wall thickness when walls are present).
+
+    Returns:
+        Shapely Polygon or MultiPolygon representing collision-free robot centers.
     """
-    length = scene.room_geometry.length
-    width = scene.room_geometry.width
+    half_robot = robot_width / 2.0
+    floor = _get_floor_polygon(scene)
+    inset = wall_clearance if wall_clearance is not None else half_robot
+    walkable = floor.buffer(-inset)
+    if walkable.is_empty:
+        return walkable
+
+    furniture_obbs = _get_furniture_obbs(scene)
+    if furniture_obbs:
+        buffered = [obb.buffer(half_robot) for _, obb in furniture_obbs]
+        furniture_union = unary_union(buffered)
+        walkable = walkable.difference(furniture_union)
+    return walkable
+
+
+def sample_valid_robot_spawns(
+    scene: RoomScene,
+    robot_width: float,
+    num_spawns: int = 8,
+    min_spacing_m: float = 0.4,
+    room_offset_xy: tuple[float, float] = (0.0, 0.0),
+) -> list[dict[str, float]]:
+    """Sample well-spaced collision-free robot spawn poses inside the largest walkable region.
+
+    Returns a list of dicts with ``x``, ``y``, ``z``, ``yaw_rad``, and
+    ``clearance_m`` (distance to nearest obstacle/wall boundary).
+    """
+    walkable = compute_walkable_polygon(scene, robot_width=robot_width)
+    if walkable.is_empty:
+        return []
+
+    # Use the largest connected walkable component.
+    if isinstance(walkable, MultiPolygon):
+        largest = max(walkable.geoms, key=lambda g: g.area)
+    else:
+        largest = walkable
+
+    if largest.is_empty or largest.area < 1e-4:
+        return []
+
+    minx, miny, maxx, maxy = largest.bounds
+    step = max(0.15, min(0.35, robot_width * 0.5))
+    xs = np.arange(minx + step * 0.5, maxx, step)
+    ys = np.arange(miny + step * 0.5, maxy, step)
+
+    candidates: list[tuple[float, float, float]] = []
+    # Always include representative point (guaranteed strictly inside polygon).
+    rep = largest.representative_point()
+    candidates.append((float(rep.x), float(rep.y), float(largest.exterior.distance(rep))))
+
+    for x in xs:
+        for y in ys:
+            pt = Point(float(x), float(y))
+            if largest.contains(pt):
+                clearance = float(largest.boundary.distance(pt))
+                candidates.append((float(x), float(y), clearance))
+
+    # Sort descending by clearance so the room center and widest open bays come first.
+    candidates.sort(key=lambda item: item[2], reverse=True)
+
+    # Compute target centroid (average furniture center or room center) for default yaw.
+    furniture_centers = [
+        obj.transform.translation()[:2]
+        for obj in scene.objects.values()
+        if obj.object_type == ObjectType.FURNITURE
+        and obj.metadata.get("asset_source") != "thin_covering"
+    ]
+    if furniture_centers:
+        look_target = np.mean(furniture_centers, axis=0)
+    else:
+        centroid = largest.centroid
+        look_target = np.array([centroid.x, centroid.y])
+
+    selected: list[dict[str, float]] = []
+    ox, oy = room_offset_xy
+    for cx, cy, clearance in candidates:
+        if any(
+            np.hypot(cx + ox - prev["x"], cy + oy - prev["y"]) < min_spacing_m
+            for prev in selected
+        ):
+            continue
+        dx = float(look_target[0] - cx)
+        dy = float(look_target[1] - cy)
+        yaw = float(np.arctan2(dy, dx)) if np.hypot(dx, dy) > 1e-4 else 0.0
+        selected.append(
+            {
+                "x": round(cx + ox, 4),
+                "y": round(cy + oy, 4),
+                "z": 0.0,
+                "yaw_rad": round(yaw, 4),
+                "clearance_m": round(clearance + robot_width / 2.0, 4),
+            }
+        )
+        if len(selected) >= num_spawns:
+            break
+
+    return selected
+
+
+def _get_floor_polygon(scene: RoomScene) -> Polygon:
+    """Create floor polygon matching the room's actual world-space bounds.
+
+    Real generated rooms place the floor centered at ``(0, 0)`` with
+    ``floor.bbox_min = [-width/2, -depth/2, -thickness]`` and
+    ``floor.bbox_max = [width/2, depth/2, 0]``. When ``room_geometry.floor``
+    is present with valid bounds, use its exact transformed XY footprint.
+    Otherwise, derive bounds from walls if available, or fall back to the
+    legacy ``[0, length] x [0, width]`` rectangle used by minimal test fixtures.
+    """
+    rg = scene.room_geometry
+    floor_obj = getattr(rg, "floor", None)
+    if (
+        floor_obj is not None
+        and floor_obj.bbox_min is not None
+        and floor_obj.bbox_max is not None
+    ):
+        bmin, bmax = floor_obj.bbox_min, floor_obj.bbox_max
+        corners = [
+            np.array([bmin[0], bmin[1], 0.0]),
+            np.array([bmax[0], bmin[1], 0.0]),
+            np.array([bmax[0], bmax[1], 0.0]),
+            np.array([bmin[0], bmax[1], 0.0]),
+        ]
+        world_xy = [
+            (float((floor_obj.transform @ c)[0]), float((floor_obj.transform @ c)[1]))
+            for c in corners
+        ]
+        return Polygon(world_xy).convex_hull
+
+    walls = getattr(rg, "walls", None) or []
+    wall_pts: list[tuple[float, float]] = []
+    for wall in walls:
+        if wall.bbox_min is not None and wall.bbox_max is not None:
+            wb = _get_furniture_obb_2d(wall)
+            if not wb.is_empty:
+                wall_pts.extend(list(wb.exterior.coords))
+    if len(wall_pts) >= 3:
+        minx = min(p[0] for p in wall_pts)
+        maxx = max(p[0] for p in wall_pts)
+        miny = min(p[1] for p in wall_pts)
+        maxy = max(p[1] for p in wall_pts)
+        return Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])
+
+    length = rg.length
+    width = rg.width
     return Polygon([(0, 0), (length, 0), (length, width), (0, width)])
 
 

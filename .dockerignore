@@ -5,6 +5,7 @@ export_logs/
 # Data directories (mounted at runtime).
 data/
 external/checkpoints/
+external/Fast-SAM3D
 
 # Virtual environments.
 .venv/

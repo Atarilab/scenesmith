@@ -10,7 +10,7 @@ session_memory:
   # Summarize older turns via LLM (if false, just strip images).
   enable_summarization: true
   # Model for summarization ("agent" uses cfg.openai.model).
-  summarization_model: "gpt-5.2"
+  summarization_model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
   # Thinking effort for summarization ("none", "low", "medium", "high").
   summarization_thinking: "low"
   # Intra-turn observation stripping: strip images from older observe_scene outputs
@@ -84,6 +84,7 @@ asset_manager:
           enabled: false  # AI generation disabled for ceiling agent
 
   sam3d:
+    accelerated: "${oc.select:fast_sam3d,true}"
     sam3_checkpoint: "external/checkpoints/sam3.pt"
     sam3d_checkpoint: "external/checkpoints/pipeline.yaml"
     mode: "foreground"
@@ -125,8 +126,11 @@ asset_manager:
         embeddings_path: "data/artvip_sdf/embeddings"
 
   image_generation:
-    backend: "openai"
+    backend: "${oc.select:image_generation_backend,codex}"
+    codex:
+      model: "${oc.select:openai.image_model,gpt-6.2-astra}"
     openai:
+      responses_model: "${oc.select:openai.image_model,gpt-6.2-astra}"
       quality: "low"
     gemini:
       aspect_ratio: "1:1"
@@ -194,7 +198,7 @@ early_finish_min_score: 7
 
 # OpenAI model and reasoning configuration.
 openai:
-  model: "gpt-5.2"
+  model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
   service_tier: ${openai.service_tier}
   vision_detail: "high"
   reasoning_effort:

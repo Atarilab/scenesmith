@@ -17,6 +17,7 @@ from pydrake.all import RigidTransform
 from scenesmith.agent_utils.articulated_retrieval_server import (
     ArticulatedRetrievalClient,
 )
+from scenesmith.agent_utils.asset_library import PersistentAssetLibrary
 from scenesmith.agent_utils.asset_registry import AssetRegistry
 from scenesmith.agent_utils.asset_router import AssetRouter
 from scenesmith.agent_utils.asset_router.dataclasses import (
@@ -348,6 +349,26 @@ class AssetManager:
                 blender_server=blender_server,
             )
 
+        # Initialize optional persistent cross-scene asset library.
+        self.asset_library: PersistentAssetLibrary | None = None
+        asset_lib_cfg = cfg.asset_manager.get("asset_library", None)
+        if asset_lib_cfg and asset_lib_cfg.get("enabled", False):
+            self.asset_library = PersistentAssetLibrary(
+                library_dir=asset_lib_cfg.get("library_dir", "data/asset_library"),
+                max_variants_per_concept=int(
+                    asset_lib_cfg.get("max_variants_per_concept", 3)
+                ),
+                similarity_threshold=float(
+                    asset_lib_cfg.get("similarity_threshold", 0.80)
+                ),
+                reuse_probability=float(asset_lib_cfg.get("reuse_probability", 0.70)),
+                max_scale_ratio=float(asset_lib_cfg.get("max_scale_ratio", 1.35)),
+            )
+            console_logger.info(
+                f"Persistent asset library enabled: {self.asset_library.library_dir} "
+                f"({self.asset_library.count()} existing entries)"
+            )
+
         # Track duplicate requests from the last generate_assets call.
         self.last_duplicate_info: dict[str, list[int]] | None = None
 
@@ -389,6 +410,12 @@ class AssetManager:
             )
 
         # Build parameter dict based on method.
+        physx_max_verts = self.cfg.collision_geometry.get(
+            "physx_max_vertices_per_hull", None
+        )
+        surface_fit_tol = self.cfg.collision_geometry.get(
+            "surface_fit_tolerance_m", None
+        )
         if self.collision_method == "coacd":
             return self.collision_client.generate_collision_geometry(
                 mesh_path=mesh_path,
@@ -409,6 +436,8 @@ class AssetManager:
                 extrude_margin=self.collision_coacd_cfg.extrude_margin,
                 apx_mode=self.collision_coacd_cfg.apx_mode,
                 seed=self.collision_coacd_cfg.seed,
+                physx_max_vertices_per_hull=physx_max_verts,
+                surface_fit_tolerance_m=surface_fit_tol,
             )
         else:
             # V-HACD method.
@@ -424,6 +453,8 @@ class AssetManager:
                 fill_mode=self.collision_vhacd_cfg.fill_mode,
                 min_edge_length=self.collision_vhacd_cfg.min_edge_length,
                 find_best_plane=self.collision_vhacd_cfg.find_best_plane,
+                physx_max_vertices_per_hull=physx_max_verts,
+                surface_fit_tolerance_m=surface_fit_tol,
             )
 
     def _validate_sam3d_config(self) -> None:
@@ -1025,20 +1056,99 @@ class AssetManager:
             f"{'enabled' if self.router is not None else 'disabled'}."
         )
 
+        # Try persistent cross-scene asset library first when enabled.
+        reused_assets: list[SceneObject] = []
+        effective_request = request
+        if self.asset_library is not None and request.object_descriptions:
+            miss_descriptions: list[str] = []
+            miss_short_names: list[str] = []
+            miss_dimensions: list[list[float]] = []
+
+            for idx, (desc, short_name, dims) in enumerate(
+                zip(
+                    request.object_descriptions,
+                    request.short_names,
+                    request.desired_dimensions,
+                )
+            ):
+                safe_name = self._sanitize_filename(short_name)
+                target_sdf_dir = self.sdf_dir / f"{safe_name}_lib_{int(time.time())}_{idx}"
+                hit = self.asset_library.lookup_and_materialize(
+                    description=desc,
+                    short_name=short_name,
+                    object_type=request.object_type,
+                    desired_dimensions=dims,
+                    target_sdf_dir=target_sdf_dir,
+                )
+                if hit is not None:
+                    lib_cfg = AssetPathConfig(
+                        description=desc,
+                        short_name=short_name,
+                        image_path=hit.image_path,
+                        geometry_path=hit.gltf_path,
+                        sdf_dir=target_sdf_dir,
+                    )
+                    reused_assets.append(
+                        self._create_scene_object(
+                            config=lib_cfg,
+                            object_type=request.object_type,
+                            sdf_path=hit.sdf_path,
+                            final_gltf_path=hit.gltf_path,
+                            bbox_min=hit.bbox_min,
+                            bbox_max=hit.bbox_max,
+                            additional_metadata=hit.metadata,
+                            scale_factor=hit.scale_factor,
+                        )
+                    )
+                else:
+                    miss_descriptions.append(desc)
+                    miss_short_names.append(short_name)
+                    miss_dimensions.append(dims)
+
+            if reused_assets and not miss_descriptions:
+                console_logger.info(
+                    f"Satisfied all {len(reused_assets)} requested asset(s) from "
+                    "persistent cross-scene library"
+                )
+                return AssetGenerationResult(
+                    successful_assets=reused_assets,
+                    failed_assets=[],
+                )
+            if reused_assets:
+                console_logger.info(
+                    f"Reused {len(reused_assets)} asset(s) from library; generating "
+                    f"{len(miss_descriptions)} remaining miss(es)"
+                )
+                effective_request = AssetGenerationRequest(
+                    object_descriptions=miss_descriptions,
+                    short_names=miss_short_names,
+                    object_type=request.object_type,
+                    desired_dimensions=miss_dimensions,
+                    style_context=request.style_context,
+                    operation_type=request.operation_type,
+                    scene_id=request.scene_id,
+                )
+
         # If router is enabled, analyze and potentially modify the request.
         if self.router is not None:
-            return self._generate_assets_with_router(request)
-
-        # Dispatch based on asset source (router disabled).
-        if self.general_asset_source == "hssd":
-            return self._retrieve_hssd_assets(request)
+            result = self._generate_assets_with_router(effective_request)
+        elif self.general_asset_source == "hssd":
+            result = self._retrieve_hssd_assets(effective_request)
         elif self.general_asset_source == "objaverse":
-            return self._retrieve_objaverse_assets(request)
+            result = self._retrieve_objaverse_assets(effective_request)
         elif self.general_asset_source == "generated":
-            return self._generate_assets_with_model(request)
+            result = self._generate_assets_with_model(effective_request)
         else:
             # This should never happen due to __init__ validation.
             raise ValueError(f"Unknown asset source: {self.general_asset_source}")
+
+        if reused_assets:
+            return AssetGenerationResult(
+                successful_assets=reused_assets + result.successful_assets,
+                failed_assets=result.failed_assets,
+                modification_info=result.modification_info,
+            )
+        return result
 
     def _generate_assets_with_router(
         self, request: AssetGenerationRequest
@@ -1555,6 +1665,15 @@ class AssetManager:
         # Register the asset for reuse.
         self.registry.register(scene_obj)
 
+        # Persist to cross-scene asset library if enabled.
+        if self.asset_library is not None:
+            try:
+                self.asset_library.register_asset(scene_obj)
+            except Exception as exc:
+                console_logger.warning(
+                    f"Failed to persist articulated asset '{scene_obj.name}' to library: {exc}"
+                )
+
         console_logger.info(
             f"Articulated asset registered: {item.short_name} "
             f"(source={articulated.source}, id={articulated.object_id})"
@@ -1664,6 +1783,7 @@ class AssetManager:
                 sam3d_config = {
                     "sam3_checkpoint": str(sam3d_cfg.sam3_checkpoint),
                     "sam3d_checkpoint": str(sam3d_cfg.sam3d_checkpoint),
+                    "accelerated": sam3d_cfg.get("accelerated", False),
                     "mode": mode,
                     "text_prompt": getattr(sam3d_cfg, "text_prompt", None),
                     "threshold": sam3d_cfg.threshold,
@@ -2095,6 +2215,23 @@ class AssetManager:
         # Base metadata common to all assets.
         metadata = {"generation_timestamp": time.time()}
 
+        # Attach companion physics metadata (material, mass, contact properties)
+        # if generated alongside the SDF.
+        if sdf_path is not None:
+            physics_meta_path = sdf_path.parent / "physics_metadata.json"
+            if physics_meta_path.exists():
+                try:
+                    import json as _json
+
+                    phys_meta = _json.loads(physics_meta_path.read_text(encoding="utf-8"))
+                    metadata.setdefault("material", phys_meta.get("material"))
+                    metadata.setdefault("mass_kg", phys_meta.get("mass_kg"))
+                    metadata.setdefault("contact", phys_meta.get("contact"))
+                except Exception as exc:
+                    console_logger.debug(
+                        f"Could not read physics_metadata.json for {sdf_path}: {exc}"
+                    )
+
         # Merge additional metadata (for HSSD: {"asset_source": "hssd"}).
         if additional_metadata:
             metadata.update(additional_metadata)
@@ -2116,6 +2253,18 @@ class AssetManager:
 
         # Register the asset for reuse.
         self.registry.register(scene_obj)
+
+        # Persist freshly generated/retrieved asset to cross-scene library if enabled.
+        if (
+            self.asset_library is not None
+            and metadata.get("asset_source") not in ("asset_library", "thin_covering")
+        ):
+            try:
+                self.asset_library.register_asset(scene_obj)
+            except Exception as exc:
+                console_logger.warning(
+                    f"Failed to persist asset '{scene_obj.name}' to library: {exc}"
+                )
 
         return scene_obj
 

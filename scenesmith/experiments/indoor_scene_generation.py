@@ -84,6 +84,9 @@ def _get_retrieval_gpu_device() -> str | None:
     Returns:
         Device string like "cuda:7" or None if single GPU / detection fails.
     """
+    if device := os.environ.get("SCENESMITH_RETRIEVAL_DEVICE"):
+        return device
+
     try:
         # Import torch inside function to avoid CUDA initialization before
         # ProcessPoolExecutor forks workers (fork-after-CUDA causes corruption).
@@ -1335,6 +1338,7 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
             sam3d_config = {
                 "sam3_checkpoint": str(sam3d_cfg.sam3_checkpoint),
                 "sam3d_checkpoint": str(sam3d_cfg.sam3d_checkpoint),
+                "accelerated": sam3d_cfg.get("accelerated", False),
             }
 
         console_logger.info(

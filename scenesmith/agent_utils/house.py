@@ -1421,7 +1421,89 @@ class HouseScene:
         if cfg is not None:
             self._export_blend(output_dir=combined_dir, cfg=cfg)
 
+        # On final combined_house assembly, run optional physics-verified
+        # simulator export, pose-locked photoreal Blender, and planning manifest.
+        if cfg is not None and output_name == "combined_house":
+            self._run_post_assembly_pipelines(cfg=cfg)
+
         return combined_dir
+
+    def _run_post_assembly_pipelines(self, cfg: dict | DictConfig) -> None:
+        """Run optional MuJoCo/Isaac USD export, photoreal Blender, and planning manifest."""
+        from omegaconf import OmegaConf
+
+        if isinstance(cfg, DictConfig):
+            cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+        else:
+            cfg_dict = cfg
+        exp_cfg = (cfg_dict or {}).get("experiment") or {}
+
+        # 1. Unified MuJoCo physics gate + pose sync + Isaac Lab USD export.
+        sim_cfg_raw = exp_cfg.get("sim_export") or {}
+        if sim_cfg_raw.get("enabled", False):
+            try:
+                from scenesmith.sim_export.config import SimExportConfig
+                from scenesmith.sim_export.runner import run_sim_export_subprocess
+
+                sim_cfg = SimExportConfig.from_dict(sim_cfg_raw)
+                report = run_sim_export_subprocess(
+                    scene_dir=self.house_dir, cfg=sim_cfg
+                )
+                console_logger.info(
+                    f"Sim export complete (passed={report.passed}, "
+                    f"mujoco={report.mujoco_passed}, usd={report.usd_passed})"
+                )
+            except Exception as exc:
+                console_logger.error(
+                    f"Post-assembly sim_export failed: {exc}", exc_info=True
+                )
+
+        # 2. Pose-locked Cycles + AgX photorealistic Blender assembly & previews.
+        photoreal_cfg_raw = exp_cfg.get("photoreal_blender") or {}
+        if photoreal_cfg_raw.get("enabled", False):
+            try:
+                from scenesmith.photoreal_blender.config import PhotorealBlenderConfig
+                from scenesmith.photoreal_blender.scene_assembler import (
+                    run_photoreal_blender_subprocess,
+                )
+
+                pr_cfg = PhotorealBlenderConfig.from_dict(photoreal_cfg_raw)
+                pr_report = run_photoreal_blender_subprocess(
+                    scene_dir=self.house_dir, cfg=pr_cfg
+                )
+                console_logger.info(
+                    f"Photoreal Blender complete: {pr_report.get('blend_path')}"
+                )
+            except Exception as exc:
+                console_logger.error(
+                    f"Post-assembly photoreal_blender failed: {exc}", exc_info=True
+                )
+
+        # 3. Robot-planning manifest, walkable regions, and 2D occupancy grid.
+        planning_cfg_raw = exp_cfg.get("robot_planning") or {}
+        if planning_cfg_raw.get("enabled", False):
+            try:
+                from scenesmith.robot_planning.manifest import (
+                    generate_planning_manifest,
+                )
+
+                manifest_path = generate_planning_manifest(
+                    scene_dir=self.house_dir,
+                    robot_preset=str(
+                        planning_cfg_raw.get("robot_preset", "mobile_manipulator")
+                    ),
+                    robot_width_m=planning_cfg_raw.get("robot_width_m"),
+                    num_spawn_poses=int(planning_cfg_raw.get("num_spawn_poses", 8)),
+                    occupancy_resolution_m=float(
+                        planning_cfg_raw.get("occupancy_resolution_m", 0.05)
+                    ),
+                )
+                console_logger.info(f"Saved robot-planning manifest: {manifest_path}")
+            except Exception as exc:
+                console_logger.error(
+                    f"Post-assembly robot_planning manifest failed: {exc}",
+                    exc_info=True,
+                )
 
     def _generate_combined_directive(
         self,

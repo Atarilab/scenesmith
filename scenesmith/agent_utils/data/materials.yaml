@@ -2,112 +2,284 @@ cardboard:
   youngs_modulus: 6.5e8
   density: 700
   friction: 0.32
+  static_friction: 0.45
+  dynamic_friction: 0.32
+  restitution: 0.05
+  torsional_friction: 0.005
+  rolling_friction: 0.0002
   material_modulus: 1e8
 
 wood:
   youngs_modulus: 1.0e10
   density: 600
   friction: 0.4
+  static_friction: 0.5
+  dynamic_friction: 0.4
+  restitution: 0.08
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
+  material_modulus: 1e9
+
+wood_floor:
+  youngs_modulus: 1.0e10
+  density: 650
+  friction: 0.55
+  static_friction: 0.6
+  dynamic_friction: 0.5
+  restitution: 0.05
+  torsional_friction: 0.008
+  rolling_friction: 0.0002
   material_modulus: 1e9
 
 rubber:
   youngs_modulus: 3e7
   density: 1100
   friction: 1.15
+  static_friction: 1.15
+  dynamic_friction: 0.95
+  restitution: 0.35
+  torsional_friction: 0.015
+  rolling_friction: 0.001
   material_modulus: 1e8
 
 plastic:
   youngs_modulus: 2.5e9
   density: 950
   friction: 0.35
+  static_friction: 0.42
+  dynamic_friction: 0.35
+  restitution: 0.12
+  torsional_friction: 0.004
+  rolling_friction: 0.0001
   material_modulus: 1e10
+
+hdpe_plastic:
+  youngs_modulus: 1.1e9
+  density: 950
+  friction: 0.38
+  static_friction: 0.44
+  dynamic_friction: 0.36
+  restitution: 0.1
+  torsional_friction: 0.005
+  rolling_friction: 0.0002
+  material_modulus: 1e9
 
 ceramic:
   youngs_modulus: 7e10
   density: 2400
   friction: 0.35
+  static_friction: 0.42
+  dynamic_friction: 0.35
+  restitution: 0.15
+  torsional_friction: 0.004
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 glass:
   youngs_modulus: 7e10
   density: 2500
   friction: 0.9
+  static_friction: 0.9
+  dynamic_friction: 0.65
+  restitution: 0.2
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 leather:
   youngs_modulus: 5e8
   density: 860
   friction: 0.6
+  static_friction: 0.65
+  dynamic_friction: 0.55
+  restitution: 0.06
+  torsional_friction: 0.008
+  rolling_friction: 0.0003
   material_modulus: 1e9
+
+metal:
+  youngs_modulus: 1.5e11
+  density: 7200
+  friction: 0.65
+  static_friction: 0.7
+  dynamic_friction: 0.55
+  restitution: 0.2
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
+  material_modulus: 1e10
+
+painted_metal:
+  youngs_modulus: 1.5e11
+  density: 7200
+  friction: 0.55
+  static_friction: 0.6
+  dynamic_friction: 0.48
+  restitution: 0.15
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
+  material_modulus: 1e10
 
 steel:
   youngs_modulus: 2.0e11
   density: 7800
   friction: 0.74
+  static_friction: 0.74
+  dynamic_friction: 0.57
+  restitution: 0.22
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 aluminum:
   youngs_modulus: 6.8e10
   density: 2700
   friction: 1.1
+  static_friction: 1.1
+  dynamic_friction: 0.85
+  restitution: 0.22
+  torsional_friction: 0.006
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 stone:
   youngs_modulus: 3.0e10
   density: 2600
   friction: 0.9
+  static_friction: 0.9
+  dynamic_friction: 0.75
+  restitution: 0.08
+  torsional_friction: 0.008
+  rolling_friction: 0.0002
+  material_modulus: 1e10
+
+tile:
+  youngs_modulus: 4.0e10
+  density: 2300
+  friction: 0.6
+  static_friction: 0.65
+  dynamic_friction: 0.52
+  restitution: 0.08
+  torsional_friction: 0.006
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 foam:
   youngs_modulus: 5e6
   density: 30
   friction: 0.4
+  static_friction: 0.48
+  dynamic_friction: 0.4
+  restitution: 0.05
+  torsional_friction: 0.008
+  rolling_friction: 0.0005
   material_modulus: 1e7
 
 fruit:
   youngs_modulus: 2e6
   density: 900
   friction: 0.8
+  static_friction: 0.8
+  dynamic_friction: 0.68
+  restitution: 0.05
+  torsional_friction: 0.01
+  rolling_friction: 0.001
   material_modulus: 1e7
 
 silicone:
   youngs_modulus: 5e6
   density: 1200
   friction: 1.2
+  static_friction: 1.2
+  dynamic_friction: 1.0
+  restitution: 0.25
+  torsional_friction: 0.015
+  rolling_friction: 0.001
   material_modulus: 1e7
 
 concrete:
   youngs_modulus: 3.0e10
   density: 2400
   friction: 0.62
+  static_friction: 0.75
+  dynamic_friction: 0.62
+  restitution: 0.05
+  torsional_friction: 0.01
+  rolling_friction: 0.0003
   material_modulus: 1e9
+
+plaster:
+  youngs_modulus: 1.0e10
+  density: 1500
+  friction: 0.6
+  static_friction: 0.65
+  dynamic_friction: 0.55
+  restitution: 0.04
+  torsional_friction: 0.008
+  rolling_friction: 0.0002
+  material_modulus: 1e9
+
+carpet:
+  youngs_modulus: 2.0e7
+  density: 400
+  friction: 0.85
+  static_friction: 0.9
+  dynamic_friction: 0.78
+  restitution: 0.02
+  torsional_friction: 0.015
+  rolling_friction: 0.002
+  material_modulus: 1e8
 
 cork:
   youngs_modulus: 5e6
   density: 200
   friction: 0.6
+  static_friction: 0.65
+  dynamic_friction: 0.55
+  restitution: 0.08
+  torsional_friction: 0.008
+  rolling_friction: 0.0005
   material_modulus: 1e8
 
 clay:
   youngs_modulus: 5e9
   density: 1900
   friction: 0.7
+  static_friction: 0.75
+  dynamic_friction: 0.65
+  restitution: 0.06
+  torsional_friction: 0.008
+  rolling_friction: 0.0002
   material_modulus: 1e9
 
 carbon_fiber:
   youngs_modulus: 5e10
   density: 1600
   friction: 0.5
+  static_friction: 0.55
+  dynamic_friction: 0.45
+  restitution: 0.18
+  torsional_friction: 0.005
+  rolling_friction: 0.0001
   material_modulus: 1e10
 
 fabric:
   youngs_modulus: 1e7
   density: 500
   friction: 0.4
+  static_friction: 0.5
+  dynamic_friction: 0.4
+  restitution: 0.02
+  torsional_friction: 0.01
+  rolling_friction: 0.001
   material_modulus: 1e8
 
 paper:
   youngs_modulus: 1.0e9
   density: 900
   friction: 0.32
+  static_friction: 0.38
+  dynamic_friction: 0.32
+  restitution: 0.02
+  torsional_friction: 0.004
+  rolling_friction: 0.0002
   material_modulus: 1e7

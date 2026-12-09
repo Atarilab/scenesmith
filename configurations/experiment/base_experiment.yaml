@@ -111,3 +111,61 @@ projection:
     time_step_s: 1.0e-3       # Physics time step (1ms).
     timeout_s: 600.0          # Max wall-clock time (10 minutes).
     save_html: false          # Save meshcat visualization HTML (for debugging).
+
+# Unified MuJoCo + Isaac Lab USD simulator export & live physics validation gate.
+sim_export:
+  enabled: false              # Enable in robot_planning_generation preset or CLI.
+  mujoco_python: null         # Optional explicit path to .mujoco_venv/bin/python.
+  include_floor_plan: true
+  weld_furniture: true        # Static furniture for robot navigation/manipulation stability.
+  export_both_weld_modes: false
+  sync_settled_poses: true    # Bake MuJoCo equilibrium poses back to MJCF, house_state_settled.json, and USD.
+  export_usd: true
+  apply_isaac_sim_fix: true
+  upgrade_usd_pbr_materials: true
+  validate_usd: true
+  articulated_collision_mode: "preserve"
+  mujoco_validation:
+    enabled: true
+    settle_duration_s: 2.5
+    timestep_s: 0.002
+    perturbation_test: true
+    max_initial_penetration_mm: 3.0
+    max_settle_linear_vel_mps: 0.03
+    max_settle_angular_vel_radps: 0.15
+    remove_unstable_manipulands: true
+    sweep_articulated_joints: true
+    audit_contact_witnesses: false
+    surface_tolerance_mm: 3.5
+
+# Pose-locked Cycles + AgX photorealistic Blender assembly & preview rendering.
+photoreal_blender:
+  enabled: false
+  engine: "CYCLES"
+  samples: 96
+  use_adaptive_sampling: true
+  noise_threshold: 0.02
+  use_denoising: true
+  color_transform: "AgX"
+  color_look: "AgX - Medium High Contrast"
+  exposure: 0.0
+  lighting_preset: "auto"     # auto, daylight_sunny, daylight_overcast, golden_hour, evening_interior, industrial_bright, random
+  hdri_dir: null
+  seed: 42
+  add_ceilings: true
+  add_baseboards: true
+  add_architectural_bevels: true
+  upgrade_materials: true
+  pack_textures: true
+  render_previews: true
+  preview_resolution: [1280, 720]
+  render_depth: false
+  state_filename: "house_state_settled.json"
+
+# Robot-planning manifest, walkable maps, and 2D occupancy grid export.
+robot_planning:
+  enabled: false
+  robot_preset: "mobile_manipulator"  # humanoid_g1, mobile_manipulator, tabletop_arm, amr_small
+  robot_width_m: null                 # Defaults to preset width when null.
+  num_spawn_poses: 8
+  occupancy_resolution_m: 0.05

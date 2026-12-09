@@ -1,0 +1,95 @@
+# @package _global_
+# Physics-first, photorealistic, scalable robot-planning scene generation preset.
+# Usage:
+#   python main.py +name=robot_run experiment=robot_planning_generation
+
+defaults:
+  - /experiment/base_experiment@experiment
+  - _self_
+
+experiment:
+  sim_export:
+    enabled: true
+    include_floor_plan: true
+    weld_furniture: true
+    export_both_weld_modes: false
+    sync_settled_poses: true
+    export_usd: true
+    apply_isaac_sim_fix: true
+    upgrade_usd_pbr_materials: true
+    validate_usd: true
+    mujoco_validation:
+      enabled: true
+      settle_duration_s: 2.5
+      timestep_s: 0.002
+      perturbation_test: true
+      max_initial_penetration_mm: 3.0
+      max_settle_linear_vel_mps: 0.03
+      max_settle_angular_vel_radps: 0.15
+      remove_unstable_manipulands: true
+      sweep_articulated_joints: true
+
+  photoreal_blender:
+    enabled: true
+    engine: "CYCLES"
+    samples: 96
+    use_adaptive_sampling: true
+    use_denoising: true
+    color_transform: "AgX"
+    color_look: "AgX - Medium High Contrast"
+    lighting_preset: "auto"
+    add_ceilings: true
+    add_baseboards: true
+    add_architectural_bevels: true
+    upgrade_materials: true
+    pack_textures: true
+    render_previews: true
+    preview_resolution: [1280, 720]
+    state_filename: "house_state_settled.json"
+
+  robot_planning:
+    enabled: true
+    robot_preset: "mobile_manipulator"
+    robot_width_m: 0.55
+    num_spawn_poses: 8
+    occupancy_resolution_m: 0.05
+
+furniture_agent:
+  asset_manager:
+    asset_library:
+      enabled: true
+      library_dir: "data/asset_library"
+      reuse_probability: 0.70
+      max_variants_per_concept: 3
+      similarity_threshold: 0.80
+  collision_geometry:
+    method: "coacd"
+    physx_max_vertices_per_hull: 64
+    coacd:
+      threshold: 0.03
+      max_convex_hull: 32
+      max_ch_vertex: 64
+  physics_validation:
+    floor_penetration_tolerance_m: 0.005
+    manipuland_furniture_tolerance_m: 0.005
+  reachability:
+    robot_width: 0.55
+
+manipuland_agent:
+  asset_manager:
+    asset_library:
+      enabled: true
+      library_dir: "data/asset_library"
+      reuse_probability: 0.70
+      max_variants_per_concept: 3
+      similarity_threshold: 0.80
+  collision_geometry:
+    method: "coacd"
+    physx_max_vertices_per_hull: 64
+    coacd:
+      threshold: 0.03
+      max_convex_hull: 16
+      max_ch_vertex: 64
+  physics_validation:
+    floor_penetration_tolerance_m: 0.005
+    manipuland_furniture_tolerance_m: 0.005

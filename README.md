@@ -122,6 +122,9 @@ sudo apt-get install bubblewrap
 This enables GPU isolation for EEVEE Next rendering, preventing OOM errors when
 running many scenes in parallel. Each scene's BlenderServer is isolated to a single
 GPU via OS-level namespacing. Without bubblewrap, all Blender instances share GPU 0.
+On a single-GPU host where user namespaces are unavailable, set
+`SCENESMITH_BLENDER_GPU_ISOLATION=off` to run Blender directly. Set
+`SCENESMITH_RETRIEVAL_DEVICE=cpu` to keep retrieval models off the GPU.
 
 ### Asset Generation Backends
 
@@ -154,6 +157,14 @@ Lower-quality asset generation but fits into 24GB GPU memory. The results will b
    ```
 
 #### SAM3D Backend
+
+The default SAM3D backend runs [Fast-SAM3D](https://github.com/wlfeng0509/Fast-SAM3D)
+for reconstruction. It uses the official SAM 3D Objects checkpoints and SAM 3
+for segmentation. The local installer and Docker build fetch the pinned
+Fast-SAM3D source alongside the SAM3D dependencies. For an existing installation,
+run `bash scripts/install_fast_sam3d.sh` from the repository root.
+Set `fast_sam3d=false` on the SceneSmith command line to select the original SAM3D
+reconstruction code for an experiment.
 
 Higher-quality asset generation but requires 32GB GPU memory.
 **This is the backend used in the paper.**
@@ -188,11 +199,20 @@ Higher-quality asset generation but requires 32GB GPU memory.
 
 ### Environment Variables
 
-Set the following environment variables. These are required for both local and
-Docker usage (Docker Compose forwards them from the host).
+Scene planning and visual analysis default to GPT-6.2 Sol through Codex. Asset
+and context images use GPT-6.2 Astra and the built-in Codex image tool. Both
+use the signed-in ChatGPT plan. Install the
+[Codex CLI](https://learn.chatgpt.com/docs/cli/reference) in the environment
+running SceneSmith and sign in with ChatGPT using `codex login`.
+`codex login status` should report a ChatGPT login.
+
+Set `openai.scene_backend=openai` to use the OpenAI API for the scene agents or
+`image_generation_backend=openai` to use it for images. Docker Compose
+forwards the environment variables below from the host. The default backends
+need Codex and a ChatGPT login inside the container.
 
 ```sh
-# Required: OpenAI API key for GPT-5 agents and default image generation
+# Optional: OpenAI Platform project API key for OpenAI API backends.
 export OPENAI_API_KEY="your-openai-key"
 
 # Optional: Google API key for Gemini image generation backend
@@ -301,7 +321,7 @@ docker compose run --rm scenesmith pytest tests/unit/ -x
 SceneSmith supports multiple asset and material sources. The **default configuration**
 requires three data dependencies:
 
-1. **SAM3D** - 3D asset generation backend (see [installation above](#sam3d-backend))
+1. **Fast-SAM3D** - 3D asset generation backend (see [installation above](#sam3d-backend))
 2. **ArtVIP** - Articulated furniture (cabinets, drawers, etc.)
 3. **AmbientCG Materials** - PBR materials for walls, floors, and surfaces
 

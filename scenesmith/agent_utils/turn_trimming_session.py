@@ -8,6 +8,7 @@ optionally summarizing the text content.
 import hashlib
 import json
 import logging
+import asyncio
 import sqlite3
 import tempfile
 import threading
@@ -22,6 +23,10 @@ from omegaconf import DictConfig
 from openai import AsyncOpenAI
 from openai.types.shared import Reasoning
 
+from scenesmith.agent_utils.codex_scene_model import (
+    complete_codex_text,
+    uses_codex_planning,
+)
 from scenesmith.prompts import prompt_registry
 from scenesmith.prompts.registry import SessionMemoryPrompts
 
@@ -424,13 +429,22 @@ class TurnTrimmingSession:
         )
 
         try:
-            response = await self._get_openai_client().responses.create(
-                model=self._summarization_model,
-                instructions=summarization_prompt,
-                input=text,
-                reasoning=reasoning,
-            )
-            summary = response.output_text or "[Summary generation failed]"
+            if uses_codex_planning():
+                summary = await asyncio.to_thread(
+                    complete_codex_text,
+                    self._summarization_model,
+                    summarization_prompt,
+                    text,
+                    self._summarization_thinking,
+                )
+            else:
+                response = await self._get_openai_client().responses.create(
+                    model=self._summarization_model,
+                    instructions=summarization_prompt,
+                    input=text,
+                    reasoning=reasoning,
+                )
+                summary = response.output_text or "[Summary generation failed]"
         except Exception as e:
             console_logger.error(f"Summarization failed: {e}")
             # Fallback: just strip images without summarizing.

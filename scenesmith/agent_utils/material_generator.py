@@ -31,7 +31,7 @@ class MaterialGeneratorConfig:
     """Configuration for AI-based material generation."""
 
     enabled: bool = False
-    backend: str = "openai"  # "openai" or "gemini"
+    backend: str = "openai"  # "codex", "openai", or "gemini"
     max_retries: int = 2
     default_roughness: int = 128  # 0-255 grayscale
     texture_scale: float = 0.5  # Meters per tile for tileable textures
@@ -291,14 +291,14 @@ def get_optimal_aspect_ratio(width: float, height: float, backend: str) -> str:
     Args:
         width: Physical width in meters.
         height: Physical height in meters.
-        backend: "openai" or "gemini".
+        backend: "codex", "openai", or "gemini".
 
     Returns:
         Backend-specific aspect ratio or size string.
     """
     ratio = width / height
 
-    if backend == "openai":
+    if backend in ("codex", "openai"):
         # OpenAI gpt-image-1.5 supported sizes: 1024x1024, 1024x1536, 1536x1024, auto.
         if ratio > 1.3:
             return "1536x1024"  # landscape (1.5:1)

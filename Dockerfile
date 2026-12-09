@@ -68,6 +68,7 @@ RUN uv sync --frozen --no-dev
 FROM deps AS sam3d
 
 COPY scripts/install_sam3d_docker.sh scripts/install_sam3d_docker.sh
+COPY scripts/install_fast_sam3d.sh scripts/install_fast_sam3d.sh
 
 # Disable uv project config to avoid hitting the Blender PyPI index
 # (from pyproject.toml) which rate-limits during Docker builds.

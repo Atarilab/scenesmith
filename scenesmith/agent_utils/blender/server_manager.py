@@ -162,7 +162,9 @@ class BlenderServer:
             env["PYTHONPATH"] = str(project_root) + ":" + env.get("PYTHONPATH", "")
 
             # Apply GPU isolation via bubblewrap if gpu_id is set.
-            if self._gpu_id is not None:
+            if self._gpu_id is not None and os.environ.get(
+                "SCENESMITH_BLENDER_GPU_ISOLATION", "on"
+            ) != "off":
                 if self._is_bwrap_available():
                     cmd = self._build_bwrap_command(cmd=cmd, gpu_id=self._gpu_id)
                     console_logger.info(

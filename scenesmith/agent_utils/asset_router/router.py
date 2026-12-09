@@ -534,6 +534,60 @@ class AssetRouter:
         Returns:
             ArticulatedGeometry if successful, None if no suitable candidate found.
         """
+        # Prefer generative Articraft backend when configured (zero pre-existing datasets).
+        articulated_cfg = self.cfg.asset_manager.get("articulated", None)
+        sources_cfg = articulated_cfg.get("sources", None) if articulated_cfg else None
+        articraft_cfg = sources_cfg.get("articraft", None) if sources_cfg else None
+        if articraft_cfg and articraft_cfg.get("enabled", False):
+            try:
+                from scenesmith.agent_utils.articraft_bridge import (
+                    ArticraftConfig,
+                    generate_articraft_asset,
+                )
+
+                ac_cfg = ArticraftConfig(
+                    articraft_dir=Path(
+                        articraft_cfg.get(
+                            "articraft_dir",
+                            "/home/ilyass/workspace/embody/third_party/Articraft",
+                        )
+                    ),
+                    provider=str(articraft_cfg.get("provider", "claude-code")),
+                    model=str(articraft_cfg.get("model", "claude-opus-5-5")),
+                    effort=str(articraft_cfg.get("effort", "high")),
+                    cache_dir=Path(
+                        articraft_cfg.get("cache_dir", "data/articraft_cache")
+                    ),
+                    use_textures=bool(articraft_cfg.get("use_textures", False)),
+                )
+                articraft_out = debug_dir / "articraft_assets" / item.short_name
+                res = generate_articraft_asset(
+                    prompt=item.description,
+                    asset_name=item.short_name,
+                    desired_dimensions=item.dimensions,
+                    output_dir=articraft_out,
+                    config=ac_cfg,
+                )
+                console_logger.info(
+                    f"Generated articulated asset via Articraft: '{item.short_name}' "
+                    f"(joints={len(res.joints)}, from_cache={res.from_cache})"
+                )
+                return ArticulatedGeometry(
+                    sdf_path=res.sdf_path,
+                    item=item,
+                    source="articraft",
+                    object_id=res.asset_name,
+                    bounding_box_min=res.bbox_min,
+                    bounding_box_max=res.bbox_max,
+                )
+            except Exception as exc:
+                console_logger.error(
+                    f"Articraft generation failed for '{item.description}': {exc}",
+                    exc_info=True,
+                )
+                if articulated_client is None:
+                    return None
+
         if articulated_client is None:
             console_logger.warning(
                 f"Articulated client not available for '{item.description}'"
@@ -1793,6 +1847,7 @@ class AssetRouter:
                 sam3d_config = {
                     "sam3_checkpoint": str(sam3d_cfg.sam3_checkpoint),
                     "sam3d_checkpoint": str(sam3d_cfg.sam3d_checkpoint),
+                    "accelerated": sam3d_cfg.get("accelerated", False),
                     "mode": mode,
                     "text_prompt": sam3d_cfg.get("text_prompt"),
                     "threshold": sam3d_cfg.get("threshold", 0.5),

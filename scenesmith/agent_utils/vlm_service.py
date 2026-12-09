@@ -4,6 +4,11 @@ from typing import Any
 
 from openai import OpenAI
 
+from scenesmith.agent_utils.codex_scene_model import (
+    complete_codex_text,
+    uses_codex_planning,
+)
+
 console_logger = logging.getLogger(__name__)
 
 
@@ -24,9 +29,9 @@ class VLMService:
                 Valid values: "default", "flex", "priority", or None to use
                 project default.
         """
-        self.client = OpenAI()
+        self.client = None if uses_codex_planning() else OpenAI()
         # Cache for model type detection.
-        self._reasoning_models = {"gpt-5", "gpt-5.2", "o3", "o4"}
+        self._reasoning_models = {"o3", "o4"}
         self.service_tier = service_tier
 
     def create_completion(
@@ -54,8 +59,21 @@ class VLMService:
         Returns:
             Response content as string.
         """
+        if self.client is None:
+            input_messages = self._convert_to_responses_format(
+                messages=messages, vision_detail=vision_detail
+            )
+            if response_format and response_format.get("type") == "json_object":
+                input_messages = self._add_json_instruction(input_messages)
+            return complete_codex_text(
+                model,
+                f"Follow the scene analysis instructions. Output verbosity: {verbosity}.",
+                input_messages,
+                reasoning_effort,
+            )
+
         # Check if model supports reasoning.
-        if model in self._reasoning_models:
+        if model.startswith(("gpt-5", "gpt-6")) or model in self._reasoning_models:
             # Use Responses API with reasoning for reasoning-capable models.
             input_messages = self._convert_to_responses_format(
                 messages=messages, vision_detail=vision_detail

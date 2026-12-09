@@ -12,6 +12,8 @@ set -euo pipefail
 SAM3D_OBJECTS_COMMIT="${SAM3D_OBJECTS_COMMIT:-81a82373a3a7f4cbb00bd5b32aaf6b4d0f659ddd}"
 SAM3_COMMIT="${SAM3_COMMIT:-11dec2936de97f2857c1f76b66d982d5a001155d}"
 
+bash "$(dirname "${BASH_SOURCE[0]}")/install_fast_sam3d.sh"
+
 echo "========================================="
 echo "SAM3D Docker Installation"
 echo "========================================="

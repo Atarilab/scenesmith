@@ -84,6 +84,7 @@ def generate_geometry_from_image(
             mode=sam3d_config.get("mode", "foreground"),
             object_description=sam3d_config.get("object_description"),
             threshold=sam3d_config.get("threshold", 0.5),
+            accelerated=sam3d_config.get("accelerated", False),
             debug_folder=debug_folder,
             use_pipeline_caching=use_pipeline_caching,
         )

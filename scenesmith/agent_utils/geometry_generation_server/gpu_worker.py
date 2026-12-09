@@ -300,7 +300,9 @@ def _preload_pipeline(backend: str, use_mini: bool, sam3d_config: dict | None) -
         sam3_checkpoint = Path(sam3d_config["sam3_checkpoint"])
         sam3d_checkpoint = Path(sam3d_config["sam3d_checkpoint"])
         SAM3DPipelineManager.get_pipelines(
-            sam3_checkpoint=sam3_checkpoint, sam3d_checkpoint=sam3d_checkpoint
+            sam3_checkpoint=sam3_checkpoint,
+            sam3d_checkpoint=sam3d_checkpoint,
+            accelerated=sam3d_config.get("accelerated", False),
         )
 
 

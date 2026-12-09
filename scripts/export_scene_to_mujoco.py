@@ -2267,11 +2267,44 @@ def main():
             "leave the raw mujoco-usd-converter output untouched"
         ),
     )
+    parser.add_argument(
+        "--settle",
+        action="store_true",
+        help=(
+            "Run the full SceneSmith sim_export pipeline (live MuJoCo settling & "
+            "physics gate, pose sync-back, full-PBR Isaac Lab USD & validation)"
+        ),
+    )
+    parser.add_argument(
+        "--sync-poses",
+        action="store_true",
+        help="Sync MuJoCo-settled equilibrium poses back into house_state_settled.json and MJCF",
+    )
 
     args = parser.parse_args()
 
     if args.scene_path is None and args.sdf is None:
         parser.error("Either scene_path or --sdf must be specified")
+
+    if args.settle or args.sync_poses:
+        from scenesmith.sim_export.cli import run_export_pipeline
+
+        report = run_export_pipeline(
+            scene_dir=args.scene_path,
+            sdf_path=args.sdf,
+            output_dir=args.output,
+            include_floor_plan=not args.no_floor_plan,
+            weld_furniture=args.weld_furniture,
+            settle_in_mujoco=True,
+            sync_settled_poses=True,
+            export_usd=args.usd,
+            apply_isaac_sim_fix=not args.skip_isaac_sim_fix,
+            upgrade_usd_pbr_materials=True,
+            validate_usd=args.usd,
+            static_sdf=args.static,
+        )
+        print(json.dumps(report.to_dict(), indent=2))
+        sys.exit(0 if report.passed else 1)
 
     # Handle standalone SDF conversion mode.
     if args.sdf:

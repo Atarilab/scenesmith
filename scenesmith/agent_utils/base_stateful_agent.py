@@ -37,6 +37,7 @@ from scenesmith.agent_utils.chat_completions_image_filter import (
     CompositeCallModelInputFilter,
 )
 from scenesmith.agent_utils.checkpoint_state import initialize_checkpoint_attributes
+from scenesmith.agent_utils.codex_scene_model import scene_model
 from scenesmith.agent_utils.intra_turn_image_filter import IntraTurnImageFilter
 from scenesmith.agent_utils.physics_tools import check_physics_violations
 from scenesmith.agent_utils.placement_noise import PlacementNoiseMode
@@ -251,7 +252,7 @@ class BaseStatefulAgent(ABC):
         designer_config = self.cfg.agents.designer_agent
         return Agent(
             name=designer_config.name,
-            model=self.cfg.openai.model,
+            model=scene_model(self.cfg.openai.model),
             tools=tools,
             instructions=self.prompt_registry.get_prompt(
                 prompt_enum=prompt_enum,
@@ -284,7 +285,7 @@ class BaseStatefulAgent(ABC):
         critic_config = self.cfg.agents.critic_agent
         return Agent(
             name=critic_config.name,
-            model=self.cfg.openai.model,
+            model=scene_model(self.cfg.openai.model),
             tools=tools,
             instructions=self.prompt_registry.get_prompt(
                 prompt_enum=prompt_enum,
@@ -316,7 +317,7 @@ class BaseStatefulAgent(ABC):
         planner_config = self.cfg.agents.planner_agent
         return Agent(
             name=planner_config.name,
-            model=self.cfg.openai.model,
+            model=scene_model(self.cfg.openai.model),
             tools=tools,
             instructions=self.prompt_registry.get_prompt(
                 prompt_enum=prompt_enum,

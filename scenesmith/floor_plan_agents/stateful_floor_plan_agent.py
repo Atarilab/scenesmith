@@ -39,6 +39,10 @@ from scenesmith.agent_utils.house import (
     WallDirection,
     compute_wall_normals,
 )
+from scenesmith.agent_utils.materials import (
+    get_contact_properties,
+    infer_material_from_name,
+)
 from scenesmith.agent_utils.placement_noise import PlacementNoiseMode
 from scenesmith.agent_utils.rendering import save_directive_as_blend
 from scenesmith.agent_utils.room import AgentType, ObjectType, SceneObject, UniqueID
@@ -836,8 +840,14 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
         # Add floor to SDF.
         floor_gltf_rel = f"../floor_plans/{room_id}/floors/floor.gltf"
         self._add_gltf_floor_visual(link_element, floor_gltf_rel)
+        floor_phys_material = infer_material_from_name(
+            floor_material.material_id, default="wood_floor"
+        )
         self._add_floor_collision(
-            link_element, length=placed_room.width, width=placed_room.depth
+            link_element,
+            length=placed_room.width,
+            width=placed_room.depth,
+            material=floor_phys_material,
         )
 
         return floor_gltf_path
@@ -1199,6 +1209,12 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
         )
 
         # Add wall collision with cutouts for doors/open connections.
+        wall_mat_id = (
+            wall_material.material_id
+            if hasattr(wall_material, "material_id")
+            else str(wall_material)
+        )
+        wall_phys_material = infer_material_from_name(wall_mat_id, default="plaster")
         self._add_wall_collision_with_openings(
             link_element=link_element,
             wall_spec=spec,
@@ -1206,6 +1222,7 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
             openings=wall_openings,
             wall_length=wall_length_dim,
             is_horizontal=is_horizontal,
+            material=wall_phys_material,
         )
 
         # Generate window frames for WINDOW openings.
@@ -1555,8 +1572,29 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
         uri.text = gltf_relative_path
 
     @staticmethod
+    def _attach_surface_contact(collision: ET.Element, material: str) -> None:
+        """Attach SDFormat 1.7 friction and bounce properties to a collision element."""
+        props = get_contact_properties(material)
+        surface = ET.SubElement(collision, "surface")
+        friction_elem = ET.SubElement(surface, "friction")
+        ode = ET.SubElement(friction_elem, "ode")
+        ET.SubElement(ode, "mu").text = f"{props.friction:.3f}"
+        ET.SubElement(ode, "mu2").text = f"{props.dynamic_friction:.3f}"
+        torsional = ET.SubElement(friction_elem, "torsional")
+        ET.SubElement(torsional, "coefficient").text = (
+            f"{props.torsional_friction:.5f}"
+        )
+        bounce = ET.SubElement(surface, "bounce")
+        ET.SubElement(bounce, "restitution_coefficient").text = (
+            f"{props.restitution:.3f}"
+        )
+
+    @staticmethod
     def _add_floor_collision(
-        link_element: ET.Element, length: float, width: float
+        link_element: ET.Element,
+        length: float,
+        width: float,
+        material: str = "wood_floor",
     ) -> None:
         """Add floor collision geometry to SDF link element.
 
@@ -1564,8 +1602,10 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
             link_element: SDF link element to add collision to.
             length: Floor length in meters.
             width: Floor width in meters.
+            material: Physical surface material name from materials.yaml.
         """
         collision = ET.SubElement(link_element, "collision", name="floor_collision")
+        StatefulFloorPlanAgent._attach_surface_contact(collision, material)
         geometry = ET.SubElement(collision, "geometry")
         box = ET.SubElement(geometry, "box")
         size = ET.SubElement(box, "size")
@@ -1575,7 +1615,10 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
 
     @staticmethod
     def _add_wall_collision(
-        link_element: ET.Element, wall_spec: WallSpec, wall_height: float
+        link_element: ET.Element,
+        wall_spec: WallSpec,
+        wall_height: float,
+        material: str = "plaster",
     ) -> None:
         """Add wall collision geometry to SDF link element.
 
@@ -1583,10 +1626,12 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
             link_element: SDF link element to add collision to.
             wall_spec: Wall specification.
             wall_height: Wall height in meters.
+            material: Physical surface material name from materials.yaml.
         """
         collision = ET.SubElement(
             link_element, "collision", name=f"{wall_spec.name}_collision"
         )
+        StatefulFloorPlanAgent._attach_surface_contact(collision, material)
         geometry = ET.SubElement(collision, "geometry")
         box = ET.SubElement(geometry, "box")
         size = ET.SubElement(box, "size")
@@ -1604,6 +1649,7 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
         openings: list[WallOpening],
         wall_length: float,
         is_horizontal: bool,
+        material: str = "plaster",
     ) -> None:
         """Add wall collision geometry with cutouts for doors and open connections.
 
@@ -1617,6 +1663,7 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
             openings: List of openings in this wall.
             wall_length: Full length of the wall (width or depth of room).
             is_horizontal: True for NORTH/SOUTH walls, False for EAST/WEST.
+            material: Physical surface material name from materials.yaml.
         """
         # Filter to only passable openings (doors and open connections, not windows).
         passable_openings = [
@@ -1626,7 +1673,7 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
         if not passable_openings:
             # No doors/open connections - use single solid box.
             StatefulFloorPlanAgent._add_wall_collision(
-                link_element, wall_spec, wall_height
+                link_element, wall_spec, wall_height, material=material
             )
             return
 
@@ -1661,6 +1708,7 @@ class StatefulFloorPlanAgent(BaseStatefulAgent, BaseFloorPlanAgent):
             collision = ET.SubElement(
                 link_element, "collision", name=f"{wall_spec.name}_collision_{i}"
             )
+            StatefulFloorPlanAgent._attach_surface_contact(collision, material)
             geometry = ET.SubElement(collision, "geometry")
             box = ET.SubElement(geometry, "box")
             size = ET.SubElement(box, "size")
