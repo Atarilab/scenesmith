@@ -276,8 +276,8 @@ def collect_showcase_data(scenarios_dir: Path) -> dict[str, Any]:
             "total_scenarios": len(scenarios_payload),
             "total_worlds": sum(len(s["worlds"]) for s in scenarios_payload),
             "all_passed": bool(index.get("all_passed", False)),
-            "articraft_model": (index.get("articraft_config") or {}).get("model", "claude-opus-5-5"),
-            "articraft_provider": (index.get("articraft_config") or {}).get("provider", "claude-code"),
+            "articraft_model": (index.get("articraft_config") or {}).get("model"),
+            "articraft_provider": (index.get("articraft_config") or {}).get("provider"),
         },
         "scenarios": scenarios_payload,
     }

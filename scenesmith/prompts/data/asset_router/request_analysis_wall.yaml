@@ -20,7 +20,7 @@ prompt: |
   1. Composite wall items: split into individual items
   2. Single wall item: return as single item
   3. Non-wall items: reject with error message
-  4. Select appropriate strategy chain for each item (see strategies below)
+  4. Select one strategy for each item (see strategies below)
   5. PRESERVE original description/style EXACTLY - do NOT add extra attributes
   </task>
 
@@ -32,8 +32,11 @@ prompt: |
   </style_preservation>
 
   <strategies>
+  Use ["articulated"] alone for an object with moving parts, including themed
+  designs. Preserve the requested motion and appearance in the description.
+  Use ["generated"] for a rigid object.
   Choose strategy based on wall item type:
-  - ["articulated", "generated"]: Wall items with moving parts (doors, drawers, hinges).
+  - ["articulated"]: Wall items with moving parts (doors, drawers, hinges).
     Examples: wall cabinet with doors, medicine cabinet, bathroom cabinet,
     kitchen wall cabinet, light switch, dimmer switch, wall-mounted shelf
     with drawers, sconce with adjustable arm.
@@ -62,7 +65,7 @@ prompt: |
         "short_name": "string (lowercase_with_underscores)",
         "dimensions": [width, height, depth],
         "object_type": "WALL_MOUNTED",
-        "strategies": ["articulated", "generated"] | ["generated"] | ["thin_covering"],
+        "strategies": ["articulated"] | ["generated"] | ["thin_covering"],
         "thin_covering_type": "single_image|tileable|null (only for thin_covering)"
       }
     ],
@@ -120,7 +123,7 @@ prompt: |
       "short_name": "medicine_cabinet",
       "dimensions": [0.5, 0.6, 0.15],
       "object_type": "WALL_MOUNTED",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null
   }
@@ -133,7 +136,7 @@ prompt: |
       "short_name": "wall_cabinet",
       "dimensions": [0.8, 0.7, 0.35],
       "object_type": "WALL_MOUNTED",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null
   }
@@ -146,7 +149,7 @@ prompt: |
       "short_name": "light_switch",
       "dimensions": [0.07, 0.12, 0.02],
       "object_type": "WALL_MOUNTED",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null
   }

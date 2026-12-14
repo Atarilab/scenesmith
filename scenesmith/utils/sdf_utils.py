@@ -11,6 +11,33 @@ from pathlib import Path
 from pydrake.all import Quaternion, RigidTransform, RotationMatrix
 
 
+def has_movable_joint(sdf_path: Path) -> bool:
+    """Reject missing, malformed, rigid or fixed-only articulated assets."""
+    try:
+        root = ET.parse(sdf_path)
+        for joint in root.iter("joint"):
+            if joint.get("type") not in {
+                "revolute",
+                "prismatic",
+                "ball",
+                "universal",
+                "revolute2",
+                "screw",
+            }:
+                continue
+            parent = joint.findtext("parent", "").strip()
+            child = joint.findtext("child", "").strip()
+            if not parent or not child or child == parent:
+                continue
+            lower = joint.findtext("axis/limit/lower")
+            upper = joint.findtext("axis/limit/upper")
+            if lower is None or upper is None or float(lower) < float(upper):
+                return True
+    except (OSError, ET.ParseError, ValueError):
+        return False
+    return False
+
+
 def parse_pose(pose_text: str) -> tuple[list[float], list[float]]:
     """Parse SDF pose string into position and orientation.
 

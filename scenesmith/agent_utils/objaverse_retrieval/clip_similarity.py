@@ -8,8 +8,6 @@ pre-computed embeddings.
 import logging
 
 import numpy as np
-import open_clip
-import torch
 
 from scenesmith.agent_utils.objaverse_retrieval.data_loader import (
     ObjaversePreprocessedData,
@@ -41,6 +39,9 @@ def _get_objaverse_clip_model(device: str | None = None):
     Returns:
         Tuple of (model, tokenizer, device_str).
     """
+    import open_clip
+    import torch
+
     global _cached_model, _cached_tokenizer, _device
 
     # Determine target device.
@@ -85,6 +86,8 @@ def get_objaverse_text_embedding(text: str, device: str | None = None) -> np.nda
     Returns:
         Text embedding as NumPy array (768 dimensions), normalized.
     """
+    import torch
+
     model, tokenizer, device = _get_objaverse_clip_model(device=device)
 
     # Tokenize and encode text.

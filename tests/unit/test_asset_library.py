@@ -75,6 +75,28 @@ class TestPersistentAssetLibrary(unittest.TestCase):
             metadata={"material": "cardboard", "mass_kg": mass_kg, "asset_source": "generated"},
         )
 
+    def test_rigid_lookup_respects_source_and_articulation(self) -> None:
+        carton = self._create_sdf_object("carton", "brown carton", (0.4, 0.3, 0.2))
+        self.assertIsNotNone(self.lib.register_asset(carton))
+        query = dict(
+            description=carton.description,
+            short_name=carton.name,
+            object_type=carton.object_type,
+            desired_dimensions=[0.4, 0.3, 0.2],
+            target_sdf_dir=self.root / "copy",
+        )
+        self.assertIsNone(self.lib.lookup_and_materialize(**query, rigid_source="hssd"))
+        self.assertIsNotNone(
+            self.lib.lookup_and_materialize(**query, rigid_source="generated")
+        )
+        box = self._create_sdf_object("chest", "hinged chest", (0.4, 0.3, 0.2))
+        box.metadata["is_articulated"] = True
+        self.assertIsNotNone(self.lib.register_asset(box))
+        query.update(description=box.description, short_name=box.name)
+        self.assertIsNone(
+            self.lib.lookup_and_materialize(**query, rigid_source="generated")
+        )
+
     def test_register_lookup_rescale_and_variant_cap(self) -> None:
         carton_a = self._create_sdf_object(
             name="shipping_carton",

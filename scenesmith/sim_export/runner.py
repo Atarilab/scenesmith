@@ -154,10 +154,12 @@ def run_sim_export_subprocess(
         check=False,
     )
 
-    if report_path.exists():
+    if report_path.exists() and proc.returncode in (0, 1):
         try:
             payload = json.loads(report_path.read_text(encoding="utf-8"))
-            return SimExportReport(**payload)
+            # A failed subprocess can leave a previous successful report behind.
+            if bool(payload["passed"]) == (proc.returncode == 0):
+                return SimExportReport(**payload)
         except Exception as exc:
             console_logger.warning(f"Failed to parse {report_path}: {exc}")
 

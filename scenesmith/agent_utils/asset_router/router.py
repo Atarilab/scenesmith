@@ -14,6 +14,7 @@ from scenesmith.agent_utils.articulated_retrieval_server import (
     ArticulatedRetrievalClient,
     ArticulatedRetrievalServerRequest,
 )
+from scenesmith.agent_utils.articulated_retrieval_server.config import RETRIEVAL_SOURCES
 from scenesmith.agent_utils.articulated_retrieval_server.dataclasses import (
     ArticulatedRetrievalResult,
 )
@@ -50,6 +51,7 @@ from scenesmith.agent_utils.thin_covering_generator import (
 from scenesmith.agent_utils.vlm_service import VLMService
 from scenesmith.prompts import AssetRouterPrompts, prompt_manager
 from scenesmith.utils.openai import encode_image_to_base64
+from scenesmith.utils.sdf_utils import has_movable_joint
 
 if TYPE_CHECKING:
     from scenesmith.agent_utils.blender import BlenderServer
@@ -447,7 +449,12 @@ class AssetRouter:
         Returns:
             GeneratedGeometry if successful, None if all strategies/candidates exhausted.
         """
-        for strategy in item.strategies:
+        # Older prompts returned a rigid fallback for articulated objects. A
+        # visually similar mesh cannot perform the requested motion.
+        strategies = (
+            ["articulated"] if "articulated" in item.strategies else item.strategies
+        )
+        for strategy in strategies:
             # Get strategy config.
             strategies_cfg = self.cfg.asset_manager.router.strategies
             if not hasattr(strategies_cfg, strategy):
@@ -521,9 +528,8 @@ class AssetRouter:
     ) -> ArticulatedGeometry | None:
         """Try the articulated strategy for objects with doors/drawers/etc.
 
-        Retrieves pre-processed SDF assets from articulated object libraries
-        (PartNet-Mobility, ArtVIP) using CLIP semantic matching and bounding
-        box ranking via the articulated retrieval server.
+        Try Articraft, then search enabled ArtVIP and PartNet-Mobility indexes.
+        A mechanism needs at least one movable joint in the actual SDF.
 
         Args:
             item: The asset item to retrieve.
@@ -534,10 +540,8 @@ class AssetRouter:
         Returns:
             ArticulatedGeometry if successful, None if no suitable candidate found.
         """
-        # Prefer generative Articraft backend when configured (zero pre-existing datasets).
-        articulated_cfg = self.cfg.asset_manager.get("articulated", None)
-        sources_cfg = articulated_cfg.get("sources", None) if articulated_cfg else None
-        articraft_cfg = sources_cfg.get("articraft", None) if sources_cfg else None
+        sources = self.cfg.asset_manager.articulated.sources
+        articraft_cfg = sources.get("articraft")
         if articraft_cfg and articraft_cfg.get("enabled", False):
             try:
                 from scenesmith.agent_utils.articraft_bridge import (
@@ -546,21 +550,15 @@ class AssetRouter:
                 )
 
                 ac_cfg = ArticraftConfig(
-                    articraft_dir=Path(
-                        articraft_cfg.get(
-                            "articraft_dir",
-                            "/home/ilyass/workspace/embody/third_party/Articraft",
-                        )
-                    ),
-                    provider=str(articraft_cfg.get("provider", "claude-code")),
-                    model=str(articraft_cfg.get("model", "claude-opus-5-5")),
-                    effort=str(articraft_cfg.get("effort", "high")),
-                    cache_dir=Path(
-                        articraft_cfg.get("cache_dir", "data/articraft_cache")
-                    ),
-                    use_textures=bool(articraft_cfg.get("use_textures", False)),
+                    mounted=item.object_type in (ObjectType.WALL_MOUNTED, ObjectType.CEILING_MOUNTED),
+                    **{k: v for k, v in articraft_cfg.items() if k != "enabled"}
                 )
-                articraft_out = debug_dir / "articraft_assets" / item.short_name
+                # Each parallel request gets its own directory, even for
+                # repeated names with different descriptions or dimensions.
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                articraft_out = Path(
+                    tempfile.mkdtemp(prefix="articraft_", dir=debug_dir)
+                )
                 res = generate_articraft_asset(
                     prompt=item.description,
                     asset_name=item.short_name,
@@ -568,6 +566,8 @@ class AssetRouter:
                     output_dir=articraft_out,
                     config=ac_cfg,
                 )
+                if not has_movable_joint(res.sdf_path):
+                    raise ValueError(f"No movable joints in {res.sdf_path}")
                 console_logger.info(
                     f"Generated articulated asset via Articraft: '{item.short_name}' "
                     f"(joints={len(res.joints)}, from_cache={res.from_cache})"
@@ -588,10 +588,13 @@ class AssetRouter:
                 if articulated_client is None:
                     return None
 
-        if articulated_client is None:
-            console_logger.warning(
-                f"Articulated client not available for '{item.description}'"
-            )
+        allowed = [
+            name
+            for name in RETRIEVAL_SOURCES
+            if sources.get(name, {}).get("enabled", False)
+        ]
+        if articulated_client is None or not allowed:
+            console_logger.warning("No retrieval source for '%s'", item.description)
             return None
 
         # Map EITHER to concrete type based on which agent is calling.
@@ -601,6 +604,8 @@ class AssetRouter:
                 object_type = "FURNITURE"
             elif self.agent_type == AgentType.WALL_MOUNTED:
                 object_type = "WALL_MOUNTED"
+            elif self.agent_type == AgentType.CEILING_MOUNTED:
+                object_type = "CEILING_MOUNTED"
             else:
                 object_type = "MANIPULAND"
             console_logger.debug(
@@ -619,6 +624,7 @@ class AssetRouter:
             output_dir=str(articulated_output_dir),
             desired_dimensions=tuple(item.dimensions) if item.dimensions else None,
             num_candidates=num_candidates,
+            sources=allowed,
         )
 
         # Fetch candidates via server.
@@ -631,7 +637,12 @@ class AssetRouter:
                 return None
 
             _, response = responses[0]
-            candidates = response.results
+            candidates = [
+                candidate
+                for candidate in response.results
+                if candidate.source in allowed
+                and has_movable_joint(Path(candidate.sdf_path))
+            ]
 
         except Exception as e:
             console_logger.error(

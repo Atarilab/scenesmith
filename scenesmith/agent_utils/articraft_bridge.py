@@ -1,9 +1,8 @@
 """Bridge between Articraft generative CAD/articulation and SceneSmith SDFs.
 
-Invokes the locally installed Articraft harness (using ``--provider claude-code``
-or other configured providers) to generate multi-link articulated 3D assets from
-text prompts + optional metric bounding boxes, then converts Articraft's compiled
-MuJoCo MJCF + CoACD meshes into canonical SceneSmith SDFormat 1.7 packages
+Invokes the local Articraft CLI to generate multi-link articulated 3D assets
+from prompts and optional metric bounding boxes. Imports either native MJCF
+or USDZ via Articraft's MuJoCo exporter into SceneSmith SDFormat 1.7 packages
 (Z-up, +Y front, bottom at z=0, XY-centered, conditioned convex colliders,
 explicit positive-definite inertia, and per-link PBR glTF visual meshes).
 
@@ -33,9 +32,8 @@ import trimesh
 
 from scipy.spatial.transform import Rotation
 
-from scenesmith.agent_utils.convex_decomposition_server.server_app import (
-    condition_convex_pieces,
-)
+from scenesmith.agent_utils.coacd_sdf import prepare_collisions
+from scenesmith.agent_utils.convex_decomposition import decompose_parts
 from scenesmith.agent_utils.materials import (
     get_contact_properties,
     infer_material_from_name,
@@ -45,10 +43,11 @@ from scenesmith.agent_utils.sdf_generator import (
     add_surface_contact_properties,
 )
 from scenesmith.utils.inertia_utils import ensure_valid_inertia
+from scenesmith.utils.sdf_utils import has_movable_joint
 
 console_logger = logging.getLogger(__name__)
 
-DEFAULT_ARTICRAFT_DIR = Path("/home/ilyass/workspace/embody/third_party/Articraft")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CACHE_DIR = Path("data/articraft_cache")
 
 # Z-up (Articraft / Drake) -> Y-up (glTF 2.0) transform: (x, y, z) -> (x, z, -y).
@@ -78,15 +77,16 @@ RZ_PI_4X4 = np.array(
 class ArticraftConfig:
     """Configuration for Articraft generative articulated asset authoring."""
 
-    articraft_dir: Path = DEFAULT_ARTICRAFT_DIR
-    provider: str = "claude-code"
-    model: str = "claude-opus-5-5"
+    articraft_dir: Path | str | None = None
+    provider: str | None = None
+    model: str | None = None
     effort: str = "high"
-    cache_dir: Path = DEFAULT_CACHE_DIR
+    cache_dir: Path | str = DEFAULT_CACHE_DIR
     use_textures: bool = False
     physx_max_vertices_per_hull: int = 64
     timeout_s: float = 900.0
     rotate_front_180: bool = True
+    mounted: bool = False
 
 
 @dataclass
@@ -107,14 +107,15 @@ class ArticraftSdfResult:
 
 def resolve_articraft_dir(configured: Path | str | None = None) -> Path:
     """Locate the local Articraft installation directory."""
-    if configured:
-        p = Path(configured)
-        if p.exists():
-            return p.absolute()
-    env_dir = os.environ.get("SCENESMITH_ARTICRAFT_DIR")
-    if env_dir and Path(env_dir).exists():
-        return Path(env_dir).absolute()
-    return DEFAULT_ARTICRAFT_DIR
+    location = configured or os.environ.get("SCENESMITH_ARTICRAFT_DIR")
+    if location:
+        return Path(location).expanduser().resolve()
+    candidates = (
+        REPO_ROOT / "external" / "Articraft",
+        REPO_ROOT.parent / "Articraft",
+        REPO_ROOT.parent / "embody" / "third_party" / "Articraft",
+    )
+    return next((d for d in candidates if d.is_dir()), candidates[0])
 
 
 def resolve_articraft_python(articraft_dir: Path | str | None = None) -> Path | None:
@@ -124,7 +125,7 @@ def resolve_articraft_python(articraft_dir: Path | str | None = None) -> Path | 
     if py.exists():
         return py.absolute()
     # Also check embody's envs/articraft/.venv if present.
-    alt = root.parents[1] / "envs" / "articraft" / ".venv" / "bin" / "python"
+    alt = root.parent.parent / "envs" / "articraft" / ".venv" / "bin" / "python"
     if alt.exists():
         return alt.absolute()
     return None
@@ -258,19 +259,38 @@ def convert_articraft_mjcf_to_drake_sdf(
     meshdir_rel = (compiler.get("meshdir") if compiler is not None else None) or "meshes"
     mesh_root = (mjcf_path.parent / meshdir_rel).resolve()
 
-    # Map mesh asset names -> OBJ file paths.
-    mesh_files: dict[str, Path] = {}
+    # The USDZ exporter embeds triangle meshes in the XML. Older versions
+    # reference external OBJs for visual and collision geometry.
+    meshes: dict[str, trimesh.Trimesh] = {}
+    colors: dict[str, list[float]] = {}
+    manifest = mjcf_path.parent.parent / "model.json"
+    if manifest.is_file():
+        for body in json.loads(manifest.read_text()).get("rigid_bodies", []):
+            for shape in body.get("shapes", []):
+                if shape.get("color"):
+                    colors[f"{body['name']}_{shape['name']}"] = shape["color"]
+
     asset_el = root.find("asset")
     if asset_el is not None:
         for mesh_el in asset_el.findall("mesh"):
             mname = mesh_el.get("name") or Path(mesh_el.get("file", "")).stem
             mfile = mesh_el.get("file", "")
-            if mfile:
+            if mesh_el.get("vertex") and mesh_el.get("face"):
+                meshes[mname] = trimesh.Trimesh(
+                    vertices=np.fromstring(mesh_el.attrib["vertex"], sep=" ").reshape(
+                        -1, 3
+                    ),
+                    faces=np.fromstring(
+                        mesh_el.attrib["face"], sep=" ", dtype=int
+                    ).reshape(-1, 3),
+                    process=False,
+                )
+            elif mfile:
                 cand = (mesh_root / mfile).resolve()
                 if not cand.exists():
                     cand = (mjcf_path.parent / mfile).resolve()
                 if cand.exists():
-                    mesh_files[mname] = cand
+                    meshes[mname] = trimesh.load(cand, force="mesh")
 
     worldbody = root.find("worldbody")
     if worldbody is None:
@@ -344,7 +364,7 @@ def convert_articraft_mjcf_to_drake_sdf(
         for g_el in body_el.findall("geom"):
             gtype = g_el.get("type", "mesh")
             mesh_name = g_el.get("mesh")
-            if gtype != "mesh" or not mesh_name or mesh_name not in mesh_files:
+            if gtype != "mesh" or not mesh_name or mesh_name not in meshes:
                 continue
             group = int(g_el.get("group", "0"))
             contype = int(g_el.get("contype", "1"))
@@ -354,12 +374,14 @@ def convert_articraft_mjcf_to_drake_sdf(
             T_geom = np.eye(4)
             T_geom[:3, :3] = _quat_wxyz_to_mat(gquat)
             T_geom[:3, 3] = gpos
-            rgba = _parse_floats(g_el.get("rgba"), [0.7, 0.7, 0.7, 1.0])
+            rgba = _parse_floats(
+                g_el.get("rgba"), colors.get(mesh_name, [0.7, 0.7, 0.7, 1.0])
+            )
             fric = _parse_floats(g_el.get("friction"), [0.6, 0.005, 0.0001])
 
             entry = {
                 "name": g_el.get("name") or mesh_name,
-                "mesh_path": mesh_files[mesh_name],
+                "mesh": meshes[mesh_name],
                 "T_geom": T_geom,
                 "rgba": rgba,
                 "friction": fric[0],
@@ -377,7 +399,7 @@ def convert_articraft_mjcf_to_drake_sdf(
                 "T_model": T_model,
                 "joints": joints,
                 "inertial": inertial_data,
-                "visuals": visuals,
+                "visuals": visuals or collisions,
                 "collisions": collisions,
             }
         )
@@ -397,7 +419,7 @@ def convert_articraft_mjcf_to_drake_sdf(
     for b in bodies:
         src_list = b["visuals"] or b["collisions"]
         for g in src_list:
-            m = trimesh.load(g["mesh_path"], force="mesh")
+            m = g["mesh"]
             if isinstance(m, trimesh.Trimesh) and len(m.vertices) > 0:
                 T_total = R_rot @ b["T_model"] @ g["T_geom"]
                 v_world = trimesh.transform_points(m.vertices, T_total)
@@ -432,6 +454,21 @@ def convert_articraft_mjcf_to_drake_sdf(
     link_names: list[str] = []
     total_mass = 0.0
 
+    # Keep authored shapes separate and preserve local frames. A single convex
+    # hull of a concave shape would fill apertures and wheel forks.
+    shapes = [
+        shape
+        for body in bodies
+        for shape in (body["collisions"] or body["visuals"])
+    ]
+    decomposed = decompose_parts(
+        [shape["mesh"] for shape in shapes],
+        max_vertices=physx_max_vertices_per_hull,
+        multipart=any(len(b["collisions"] or b["visuals"]) > 1 for b in bodies),
+    )
+    for shape, pieces in zip(shapes, decomposed, strict=True):
+        shape["pieces"] = pieces
+
     for b in bodies:
         lname = b["name"]
         link_names.append(lname)
@@ -442,7 +479,7 @@ def convert_articraft_mjcf_to_drake_sdf(
         # Export per-link visual glTF(s) and collect combined visual.
         link_vis_meshes: list[tuple[trimesh.Trimesh, list[float]]] = []
         for g in b["visuals"]:
-            m = trimesh.load(g["mesh_path"], force="mesh")
+            m = g["mesh"]
             if not isinstance(m, trimesh.Trimesh) or len(m.vertices) == 0:
                 continue
             m_local = m.copy()
@@ -465,28 +502,20 @@ def convert_articraft_mjcf_to_drake_sdf(
             mesh_el = ET.SubElement(geom_el, "mesh")
             ET.SubElement(mesh_el, "uri").text = vis_gltf_name
 
-        # Export conditioned convex collision OBJs (preserving Articraft CoACD cavities).
+        # Transform each CoACD patch from shape coordinates into link coordinates.
         coll_meshes_local: list[trimesh.Trimesh] = []
         raw_coll_sources = b["collisions"] or b["visuals"]
         for cidx, g in enumerate(raw_coll_sources):
-            m = trimesh.load(g["mesh_path"], force="mesh")
-            if not isinstance(m, trimesh.Trimesh) or len(m.vertices) < 4:
-                continue
-            m_local = m.copy()
-            m_local.apply_transform(g["T_geom"])
-            conditioned = condition_convex_pieces(
-                raw_pieces=[m_local],
-                source_mesh=m_local,
-                max_vertices_per_hull=physx_max_vertices_per_hull,
-            )
-            for pidx, piece in enumerate(conditioned):
+            for pidx, piece in enumerate(g["pieces"]):
+                piece.apply_transform(g["T_geom"])
                 coll_meshes_local.append(piece)
                 c_filename = f"{lname}_collision_{cidx}_{pidx}.obj"
-                piece.export(out_dir / c_filename)
+                piece.export(out_dir / c_filename, digits=14)
                 col_el = ET.SubElement(link_el, "collision", name=f"{lname}_col_{cidx}_{pidx}")
                 cgeom = ET.SubElement(col_el, "geometry")
                 cmesh = ET.SubElement(cgeom, "mesh")
                 ET.SubElement(cmesh, "uri").text = c_filename
+                ET.SubElement(cmesh, "{drake.mit.edu}declare_convex")
                 add_surface_contact_properties(col_el, resolved_material)
 
         # Author explicit positive-definite <inertial> in link frame.
@@ -604,6 +633,8 @@ def convert_articraft_mjcf_to_drake_sdf(
             {
                 "material": resolved_material,
                 "mass_kg": round(total_mass, 4),
+                "collision_method": "coacd",
+                "num_collision_pieces": sum(map(len, decomposed)),
                 "is_articulated": len(exported_joints) > 0,
                 "contact": {
                     "static_friction": contact.static_friction,
@@ -653,6 +684,103 @@ def convert_articraft_mjcf_to_drake_sdf(
     )
 
 
+def _has_mjcf_exporter(root: Path) -> bool:
+    return any(
+        (package / "mjcf.py").is_file() or (package / "mjcf").is_dir()
+        for package in (root / "src" / "articraft", root / "articraft")
+    )
+
+
+def _articraft_env() -> dict[str, str]:
+    # SceneSmith parallelizes asset requests. Avoid nested joblib workers
+    # inside each Articraft process unless the caller explicitly enables them.
+    return {"JOBLIB_MULTIPROCESSING": "0", **os.environ}
+
+
+def _mounted_stage(source: Path, target: Path) -> str | None:
+    """Move a single fixed root anchor to SceneSmith's mounting transform."""
+    from pxr import Usd, UsdPhysics
+
+    stage = Usd.Stage.Open(str(source))
+    anchors = []
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdPhysics.Joint):
+            continue
+        joint = UsdPhysics.Joint(prim)
+        first = joint.GetBody0Rel().GetTargets()
+        second = joint.GetBody1Rel().GetTargets()
+        if first and second:
+            continue
+        bodies = first + second
+        if not prim.IsA(UsdPhysics.FixedJoint) or len(bodies) != 1:
+            raise ValueError(f"Unsupported world joint {prim.GetPath()}")
+        anchors.append((prim, bodies[0].name))
+    if not anchors:
+        return None
+    if len(anchors) != 1:
+        raise ValueError("A SceneSmith mount can replace only one fixed root anchor")
+    prim, body = anchors[0]
+    stage.SetEditTarget(stage.GetSessionLayer())
+    prim.SetActive(False)
+    if not stage.Export(str(target)):
+        raise RuntimeError(f"Could not export mounted stage {target}")
+    return body
+
+
+def _export_mjcf(run_dir: Path, py: Path, cfg: ArticraftConfig) -> Path:
+    """Run the matching exporter in Articraft's own Python environment."""
+    result = run_dir / "result"
+    mjcf = result / "mjcf" / "model.xml"
+    mounted_body = None
+    if mjcf.is_file():
+        return mjcf
+    root = resolve_articraft_dir(cfg.articraft_dir)
+    if _has_mjcf_exporter(root):
+        code = (
+            "from articraft.mjcf import write_asset; "
+            "write_asset(path, base='fixed', frame='object')"
+        )
+        path = run_dir
+    else:
+        manifest = json.loads((result / "model.json").read_text())
+        path = result / manifest["files"]["usdz"]
+        if cfg.mounted:
+            mounted_path = result / "mounted.usdc"
+            mounted_body = _mounted_stage(path, mounted_path)
+            if mounted_body:
+                path = mounted_path
+                mjcf = result / "mjcf_mounted" / "model.xml"
+        code = (
+            "from articraft.simulate import write_mjcf; "
+            "write_mjcf(path, Path(sys.argv[2]))"
+        )
+    proc = subprocess.run(
+        [
+            str(py),
+            "-c",
+            "import sys; from pathlib import Path; path = Path(sys.argv[1]); " + code,
+            str(path),
+            str(mjcf.parent),
+        ],
+        cwd=root,
+        env=_articraft_env(),
+        capture_output=True,
+        text=True,
+        timeout=cfg.timeout_s,
+    )
+    if proc.returncode or not mjcf.is_file():
+        raise RuntimeError(
+            f"Articraft MJCF export failed for {path}: {proc.stderr[-2000:]}"
+        )
+    if mounted_body:
+        base = ET.parse(mjcf).find("worldbody/body")
+        if base is None or base.get("name") != mounted_body:
+            raise ValueError(
+                f"World anchor on {mounted_body} does not match the exported root"
+            )
+    return mjcf
+
+
 def compile_articraft_script(
     script_path: Path,
     asset_name: str,
@@ -677,16 +805,13 @@ def compile_articraft_script(
         compile_code = (
             "from pathlib import Path; "
             "from articraft.compiler.worker import compile_run; "
-            "from articraft.mjcf import write_asset; "
             f"rd = Path({str(run_dir)!r}); "
             "res = compile_run(rd, physics_enabled=True); "
-            "ok = (res.get('status') in ('ok', 'success', 'passed') or bool(res.get('ok'))) if isinstance(res, dict) else bool(getattr(res, 'ok', False)); "
-            "assert ok or (rd / 'result' / 'usdz').exists(), f'Articraft compile failed: {res}'; "
-            "xml_path = write_asset(rd, base='fixed', frame='object'); "
-            "print('MJCF_OK:', xml_path)"
+            "print(res)"
         )
         proc = subprocess.run(
             [str(py), "-c", compile_code],
+            env=_articraft_env(),
             cwd=str(resolve_articraft_dir(cfg.articraft_dir)),
             capture_output=True,
             text=True,
@@ -698,12 +823,13 @@ def compile_articraft_script(
                 f"Articraft SDK compile failed ({proc.returncode}):\n"
                 f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
             )
-        mjcf_path = run_dir / "result" / "mjcf" / "model.xml"
-        if not mjcf_path.exists():
-            raise RuntimeError(f"Articraft compile did not write {mjcf_path}")
+        if not (run_dir / "result").is_dir():
+            raise RuntimeError(
+                f"Articraft compilation returned no asset: {proc.stdout[-2000:]}"
+            )
 
         return convert_articraft_mjcf_to_drake_sdf(
-            mjcf_path=mjcf_path,
+            mjcf_path=_export_mjcf(run_dir, py, cfg),
             output_dir=output_dir,
             asset_name=asset_name,
             material_hint=material_hint,
@@ -726,8 +852,7 @@ def generate_articraft_asset(
     slug = _sanitize_slug(asset_name)
     cache_root = Path(cfg.cache_dir)
     if not cache_root.is_absolute():
-        repo_root = Path(__file__).resolve().parents[2]
-        cache_root = repo_root / cache_root
+        cache_root = REPO_ROOT / cache_root
 
     dim_key = (
         tuple(round(float(x), 3) for x in desired_dimensions)
@@ -745,16 +870,23 @@ def generate_articraft_asset(
     )
     cache_hash = hashlib.sha256(key_str.encode("utf-8")).hexdigest()[:10]
     cached_sdf_dir = cache_root / f"{slug}_{cache_hash}"
+    # Unanchored assets can also be mounted. Never use a package whose
+    # world constraint was transferred to SceneSmith as a free object.
+    if cfg.mounted and not (cached_sdf_dir / "articraft_metadata.json").is_file():
+        cached_sdf_dir = cache_root / f"{slug}_{cache_hash}_mounted"
     cached_meta = cached_sdf_dir / "articraft_metadata.json"
 
     if not force_regenerate and cached_meta.exists():
         meta = json.loads(cached_meta.read_text(encoding="utf-8"))
         sdf_file = cached_sdf_dir / f"{slug}.sdf"
         combined_file = cached_sdf_dir / f"{slug}_combined.gltf"
-        if sdf_file.exists() and combined_file.exists():
+        if combined_file.is_file() and has_movable_joint(sdf_file):
             dest_dir = Path(output_dir).resolve() if output_dir else cached_sdf_dir
             if dest_dir != cached_sdf_dir:
                 shutil.copytree(cached_sdf_dir, dest_dir, dirs_exist_ok=True)
+            prepare_collisions(
+                dest_dir / sdf_file.name, max_vertices=cfg.physx_max_vertices_per_hull
+            )
             console_logger.info(f"Articraft cache HIT for '{slug}': {cached_sdf_dir}")
             return ArticraftSdfResult(
                 asset_name=slug,
@@ -777,31 +909,46 @@ def generate_articraft_asset(
             f"Articraft Python venv not found under {resolve_articraft_dir(cfg.articraft_dir)}"
         )
 
-    runs_root = cache_root / "_runs"
-    runs_root.mkdir(parents=True, exist_ok=True)
+    articraft_root = resolve_articraft_dir(cfg.articraft_dir)
+    native_mjcf = _has_mjcf_exporter(articraft_root)
+    runs_parent = cache_root / "_runs"
+    runs_parent.mkdir(parents=True, exist_ok=True)
+    # Isolate requests so concurrent CLI runs cannot pick up each other's output.
+    runs_root = Path(tempfile.mkdtemp(prefix=f"{slug}_", dir=runs_parent))
+    if cfg.provider == "codex":
+        if native_mjcf or cfg.use_textures:
+            raise ValueError("Codex requires the Articraft USDZ agent without textures")
+        if not cfg.model:
+            raise ValueError("Set the Articraft Codex model to the scene model")
+        cmd = [
+            str(py),
+            "-m",
+            "scenesmith.agent_utils.articraft_codex",
+            "--timeout",
+            str(cfg.timeout_s),
+        ]
+    else:
+        cmd = [str(py), "-m", "articraft.app", "generate", "--no-tui", "--physics"]
+        if native_mjcf:
+            cmd.append("--mjcf")
+        if cfg.provider:
+            cmd.extend(["--provider", cfg.provider])
+        if cfg.use_textures:
+            cmd.append("--textures")
+    cmd.extend(["--effort", cfg.effort, "--output-dir", str(runs_root)])
+    if cfg.model:
+        cmd.extend(["--model", cfg.model])
 
-    pc_path: Path | None = None
-    cmd = [
-        str(py),
-        "-m",
-        "articraft.app",
-        "generate",
-        "--no-tui",
-        "--physics",
-        "--mjcf",
-        "--provider",
-        cfg.provider,
-        "--model",
-        cfg.model,
-        "--effort",
-        cfg.effort,
-        "--output-dir",
-        str(runs_root),
-    ]
-    if cfg.use_textures:
-        cmd.append("--textures")
-
-    if desired_dimensions is not None and len(desired_dimensions) == 3:
+    if dim_key is not None and not native_mjcf:
+        prompt += (
+            f"\nTarget dimensions along X, Y, Z in meters: {dim_key}. "
+            "Use Z up and front facing -Y."
+        )
+        prompt += (
+            " Model the base as the root body without any joint to WORLD. "
+            "SceneSmith controls the root pose and whether it is mounted."
+        )
+    elif desired_dimensions is not None and len(desired_dimensions) == 3:
         pc_path = runs_root / f"{slug}_{cache_hash}_box.npy"
         write_box_pointcloud(
             (
@@ -823,16 +970,16 @@ def generate_articraft_asset(
             ]
         )
 
-    cmd.append(prompt)
+    cmd.extend(["--", prompt])
     console_logger.info(
         f"Running Articraft generation for '{slug}' "
         f"(provider={cfg.provider}, model={cfg.model}, dims={dim_key})..."
     )
 
-    before_runs = {p.name for p in runs_root.iterdir() if p.is_dir()}
     proc = subprocess.run(
         cmd,
-        cwd=str(resolve_articraft_dir(cfg.articraft_dir)),
+        cwd=REPO_ROOT if cfg.provider == "codex" else articraft_root,
+        env=_articraft_env(),
         capture_output=True,
         text=True,
         timeout=cfg.timeout_s,
@@ -845,48 +992,29 @@ def generate_articraft_asset(
             f"{combined_out[-2500:]}"
         )
 
-    # Locate run directory from CLI output or newly created directory.
+    # Articraft versions differ in whether they print the run path.
     run_dir: Path | None = None
-    m = re.search(r"run:\s*(\S+)", combined_out)
+    m = re.search(r"^run:[ \t]*(.+)$", combined_out, re.MULTILINE)
     if m:
         cand = Path(m.group(1).strip())
         if not cand.is_absolute():
-            cand = (resolve_articraft_dir(cfg.articraft_dir) / cand).resolve()
-        if cand.is_dir():
+            cand = (articraft_root / cand).resolve()
+        if cand.is_relative_to(runs_root) and (cand / "result").is_dir():
             run_dir = cand
     if run_dir is None:
-        new_runs = sorted(
-            [p for p in runs_root.iterdir() if p.is_dir() and p.name not in before_runs],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        if new_runs:
-            run_dir = new_runs[0]
+        results = list(runs_root.glob("*/result"))
+        if len(results) == 1:
+            run_dir = results[0].parent
+        elif (runs_root / "result").is_dir():
+            run_dir = runs_root
     if run_dir is None:
         raise RuntimeError(
             f"Articraft succeeded for '{slug}' but could not locate run directory:\n"
             f"{combined_out[-1000:]}"
         )
 
-    mjcf_path = run_dir / "result" / "mjcf" / "model.xml"
-    if not mjcf_path.exists():
-        # Explicitly run mjcf exporter in object frame.
-        mj_proc = subprocess.run(
-            [str(py), "-m", "articraft.app", "mjcf", str(run_dir), "--frame", "object"],
-            cwd=str(resolve_articraft_dir(cfg.articraft_dir)),
-            capture_output=True,
-            text=True,
-            timeout=180.0,
-            check=False,
-        )
-        if mj_proc.returncode != 0 or not mjcf_path.exists():
-            raise RuntimeError(
-                f"Articraft MJCF export failed for '{slug}':\n"
-                f"{mj_proc.stdout}\n{mj_proc.stderr}"
-            )
-
     result = convert_articraft_mjcf_to_drake_sdf(
-        mjcf_path=mjcf_path,
+        mjcf_path=_export_mjcf(run_dir, py, cfg),
         output_dir=cached_sdf_dir,
         asset_name=slug,
         material_hint=material_hint,
@@ -894,6 +1022,9 @@ def generate_articraft_asset(
         physx_max_vertices_per_hull=cfg.physx_max_vertices_per_hull,
         source_run_dir=run_dir,
     )
+
+    if not has_movable_joint(result.sdf_path):
+        raise ValueError(f"Articraft returned no movable joints for '{slug}'")
 
     if output_dir is not None and Path(output_dir).resolve() != cached_sdf_dir:
         dest_dir = Path(output_dir).resolve()

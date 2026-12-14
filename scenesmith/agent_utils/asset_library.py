@@ -12,7 +12,6 @@ import fcntl
 import hashlib
 import json
 import logging
-import math
 import random
 import re
 import shutil
@@ -340,6 +339,7 @@ class PersistentAssetLibrary:
         reuse_probability: float | None = None,
         max_scale_ratio: float | None = None,
         rng: random.Random | None = None,
+        rigid_source: str | None = None,
     ) -> MaterializedLibraryAsset | None:
         """Find a matching library asset and copy/rescale it into ``target_sdf_dir``."""
         prob = (
@@ -366,6 +366,11 @@ class PersistentAssetLibrary:
             candidates: list[tuple[float, float, dict[str, Any]]] = []
             for entry in entries.values():
                 if entry.get("object_type") != otype:
+                    continue
+                if rigid_source is not None and (
+                    entry.get("is_articulated")
+                    or entry.get("original_asset_source") != rigid_source
+                ):
                     continue
                 sim = _text_similarity(
                     query_short=short_name,

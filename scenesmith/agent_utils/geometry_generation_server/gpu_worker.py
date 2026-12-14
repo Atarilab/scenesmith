@@ -160,6 +160,15 @@ def gpu_worker_main(
         logger.error(f"Failed to import geometry_generation: {e}")
         raise
 
+    # Execution policy belongs to the server. HTTP requests must never select
+    # a remote host, command, credential or working directory.
+    remote = None
+    if backend == "sam3d" and sam3d_config and sam3d_config.get("slurm"):
+        from .slurm import SlurmReconstruction
+
+        remote = SlurmReconstruction(sam3d_config["slurm"])
+        preload_pipeline = False
+
     # Preload pipeline if requested.
     # Use init_lock to serialize checkpoint loading across workers.
     # SAM3D checkpoints are ~15GB total; loading concurrently causes I/O contention.
@@ -220,6 +229,7 @@ def gpu_worker_main(
                     request=message.request,
                     generate_fn=generate_geometry_from_image,
                     use_mini=use_mini,
+                    remote=remote,
                 )
 
                 processing_time = time.time() - start_time
@@ -268,6 +278,8 @@ def gpu_worker_main(
             logger.error(f"Worker loop error: {e}")
             # Continue processing - don't let one error kill the worker.
 
+    if remote is not None:
+        remote.close()
     logger.info(
         f"Worker shutting down. Stats: {total_requests} total, "
         f"{completed_requests} completed, {failed_requests} failed"
@@ -307,7 +319,10 @@ def _preload_pipeline(backend: str, use_mini: bool, sam3d_config: dict | None) -
 
 
 def _process_request(
-    request: GeometryGenerationServerRequest, generate_fn: Any, use_mini: bool
+    request: GeometryGenerationServerRequest,
+    generate_fn: Any,
+    use_mini: bool,
+    remote=None,
 ) -> GeometryGenerationServerResponse:
     """Process a single geometry generation request.
 
@@ -356,6 +371,7 @@ def _process_request(
         use_pipeline_caching=True,
         backend=request.backend,
         sam3d_config=processed_sam3d_config,
+        remote=remote,
     )
 
     return GeometryGenerationServerResponse(geometry_path=str(output_path))

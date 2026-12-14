@@ -6,10 +6,17 @@
 
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+if [[ -z "${VIRTUAL_ENV:-}" && -x "$REPO_ROOT/.venv/bin/python" ]]; then
+    export VIRTUAL_ENV="$REPO_ROOT/.venv"
+    export PATH="$VIRTUAL_ENV/bin:$PATH"
+fi
+
 SAM3D_OBJECTS_COMMIT="${SAM3D_OBJECTS_COMMIT:-81a82373a3a7f4cbb00bd5b32aaf6b4d0f659ddd}"
 SAM3_COMMIT="${SAM3_COMMIT:-11dec2936de97f2857c1f76b66d982d5a001155d}"
 
-bash "$(dirname "${BASH_SOURCE[0]}")/install_fast_sam3d.sh"
+bash "$REPO_ROOT/scripts/install_fast_sam3d.sh"
 
 echo "========================================="
 echo "SAM3D Installation Script"
@@ -20,7 +27,7 @@ echo ""
 echo "Step 0: Checking system dependencies..."
 
 PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-PYTHON_HEADER="/usr/include/x86_64-linux-gnu/python${PYTHON_VERSION}/pyconfig.h"
+PYTHON_HEADER=$(python3 -c 'import sysconfig; print(sysconfig.get_config_h_filename())')
 
 if [ ! -f "$PYTHON_HEADER" ]; then
     echo "⚠️  Python development headers not found at $PYTHON_HEADER"
@@ -46,41 +53,15 @@ echo ""
 # Auto-detect and validate CUDA installation.
 echo "Step 1: Detecting CUDA installation..."
 
-# First check if nvcc is in PATH.
-if command -v nvcc &> /dev/null; then
-    NVCC_PATH=$(which nvcc)
-    FOUND_IN_PATH=true
-else
-    # Check common CUDA installation locations.
-    FOUND_IN_PATH=false
-    for cuda_path in /usr/local/cuda-12.4 /usr/local/cuda-12.* /usr/local/cuda ~/miniforge3 ~/miniconda3 ~/anaconda3; do
-        if [ -f "$cuda_path/bin/nvcc" ]; then
-            echo "✓ Found CUDA installation at $cuda_path"
-            NVCC_PATH="$cuda_path/bin/nvcc"
-            export PATH="$cuda_path/bin:$PATH"
-            FOUND_IN_PATH=true
-            break
-        fi
-    done
-fi
-
-if [ "$FOUND_IN_PATH" = true ]; then
-    CUDA_VERSION=$(nvcc --version | grep -oP "release \K[0-9.]+")
-    echo "✓ Found CUDA $CUDA_VERSION"
-
-    # Verify CUDA 12.x.
-    if [[ ! "$CUDA_VERSION" =~ ^12\. ]]; then
-        echo "✗ Error: CUDA $CUDA_VERSION found, but SAM3D requires CUDA 12.x"
-        echo ""
-        echo "Please install CUDA 12.x:"
-        echo "  - System-wide: https://developer.nvidia.com/cuda-downloads"
-        echo "  - Conda: conda install cuda-toolkit=12.4 -c nvidia"
-        exit 1
-    fi
-
-    # Auto-detect CUDA_HOME from nvcc location.
-    export CUDA_HOME=$(dirname $(dirname $NVCC_PATH))
-    echo "✓ Using CUDA_HOME: $CUDA_HOME"
+# Use the same compiler for extension builds and SceneSmith GPU workers.
+# A newer system-wide CUDA can coexist with the toolkit required by torch.
+TOOLKIT=$(python3 scenesmith/agent_utils/geometry_generation_server/cuda_env_setup.py)
+if [[ -n "$TOOLKIT" ]]; then
+    export CUDA_HOME="$TOOLKIT"
+    export PATH="$CUDA_HOME/bin:$PATH"
+    export CUDACXX="$CUDA_HOME/bin/nvcc"
+    echo "Using CUDA_HOME=$CUDA_HOME"
+    nvcc --version
 
     # Set LD_LIBRARY_PATH (handle both lib64 and lib for conda compatibility).
     if [ -d "$CUDA_HOME/lib64" ]; then
@@ -92,7 +73,7 @@ if [ "$FOUND_IN_PATH" = true ]; then
     fi
 
 else
-    echo "✗ nvcc not found in PATH"
+    echo "✗ No CUDA toolkit matching PyTorch was found"
     echo ""
     echo "SAM3D requires CUDA 12.x toolkit to build dependencies (pytorch3d, gsplat, etc.)"
     echo ""
@@ -280,7 +261,9 @@ uv pip install --no-build-isolation \
 # Install inference-specific requirements.
 echo ""
 echo "Installing inference dependencies..."
-uv pip install seaborn==0.13.2 gradio==5.49.0 imageio utils3d
+# PyArrow 26 requires NumPy 2, while Blender and SAM3 use NumPy 1.26.
+# Allow a Gradio release compatible with the installed agent SDK's Pydantic.
+uv pip install seaborn==0.13.2 'gradio>=5.49,<7' pyarrow==21.0.0 imageio utils3d
 
 # Install MoGe (depth model used by SAM 3D Objects).
 echo ""

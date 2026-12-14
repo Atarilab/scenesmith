@@ -1,0 +1,2 @@
+# Reconstruct in the same process as the SAM3 foreground mask.
+backend: local

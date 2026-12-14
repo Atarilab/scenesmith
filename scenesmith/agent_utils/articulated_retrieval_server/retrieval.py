@@ -101,6 +101,7 @@ class ArticulatedRetriever:
         object_type: str,
         desired_dimensions: list[float] | None = None,
         top_k: int = 5,
+        sources: list[str] | None = None,
     ) -> list[RetrievalCandidate]:
         """Retrieve articulated objects matching description.
 
@@ -109,6 +110,7 @@ class ArticulatedRetriever:
             object_type: Object type (FURNITURE, MANIPULAND, etc.).
             desired_dimensions: Optional [width, depth, height] in meters.
             top_k: Number of candidates to return.
+            sources: Restrict matching to these datasets before ranking.
 
         Returns:
             List of candidates sorted by relevance (best first).
@@ -125,7 +127,9 @@ class ArticulatedRetriever:
         )
 
         # Stage 1: Filter by object type.
-        filtered_indices = self.preprocessed_data.filter_by_object_type(object_type)
+        filtered_indices = self.preprocessed_data.filter_by_object_type(
+            object_type, sources
+        )
 
         if not filtered_indices:
             console_logger.warning(f"No articulated objects match type '{object_type}'")
@@ -176,7 +180,7 @@ class ArticulatedRetriever:
 
             candidates.append(
                 RetrievalCandidate(
-                    object_id=object_id,
+                    object_id=metadata.object_id,
                     source=metadata.source,
                     sdf_path=metadata.sdf_path,
                     description=metadata.description,

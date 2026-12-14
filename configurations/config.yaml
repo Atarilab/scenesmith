@@ -3,11 +3,17 @@
 fast_sam3d: true
 image_generation_backend: "codex"
 
+# Articraft generates mechanisms first. Use installed retrieval datasets on failure.
+articulated_sources:
+  articraft: true
+  artvip: true
+  partnet_mobility: true
+
 # Global OpenAI settings (propagated to all agents via Hydra interpolation).
 openai:
   scene_backend: "codex"
-  scene_model: "gpt-6.2-sol"
-  image_model: "gpt-6.2-astra"
+  scene_model: "gpt-6.3-astra"
+  image_model: "gpt-6.3-astra"
   # Service tier for API processing. Valid values:
   #   null       - Don't pass parameter (uses project default)
   #   "default"  - Standard pricing and performance
@@ -16,9 +22,11 @@ openai:
   service_tier: "default"
 
 defaults:
+  - mesh_execution: local
   - floor_plan_agent: stateful_floor_plan_agent # Floor plan agent config in configurations/floor_plan_agent folder
   - furniture_agent: stateful_furniture_agent # Furniture agent yaml file name in configurations/furniture_agent folder
   - wall_agent: stateful_wall_agent # Wall agent yaml file name in configurations/wall_agent folder
   - ceiling_agent: stateful_ceiling_agent # Ceiling agent yaml file name in configurations/ceiling_agent folder
   - manipuland_agent: stateful_manipuland_agent # Manipuland agent yaml file name in configurations/manipuland_agent folder
   - experiment: indoor_scene_generation # Placed last so experiment presets can override agent configs
+  - _self_

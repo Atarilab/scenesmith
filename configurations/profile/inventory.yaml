@@ -1,0 +1,33 @@
+# @package _global_
+# Prompt-driven floor assets, articulated openings and simulation export.
+floor_plan_agent:
+  mode: house
+  materials:
+    use_retrieval_server: false
+  max_critique_rounds: 1
+  openai:
+    reasoning_effort:
+      designer: medium
+      critic: low
+furniture_agent:
+  asset_manager:
+    articulated:
+      sources:
+        articraft:
+          provider: codex
+          model: ${openai.scene_model}
+          effort: medium
+          timeout_s: 1650
+    asset_library:
+      enabled: true
+      reuse_probability: 1.0
+      similarity_threshold: 0.95
+experiment:
+  pipeline:
+    inventory: auto
+  sim_export:
+    enabled: true
+    mujoco_validation:
+      remove_unstable_manipulands: false
+  photoreal_blender:
+    enabled: true

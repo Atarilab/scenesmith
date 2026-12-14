@@ -75,6 +75,48 @@ class TestSAM3DPipelineManager(unittest.TestCase):
 class TestGenerateMask(unittest.TestCase):
     """Test the generate_mask function."""
 
+    def test_padding_recovers_edge_connected_subject(self):
+        processor = MagicMock()
+        # A thin streak connects the object to the image boundary.
+        background = np.ones((1, 10, 10), dtype=bool)
+        background[:, 3:7, 2:8] = False
+        background[:, 0:3, 5] = False
+        padded = np.ones((1, 12, 12), dtype=bool)
+        padded[:, 4:8, 3:9] = False
+        processor.set_text_prompt.side_effect = [
+            {"masks": mask, "scores": np.array([0.94])}
+            for mask in (background, padded)
+        ]
+        mask = generate_mask(Image.new("RGB", (10, 10)), processor, "foreground")
+        np.testing.assert_array_equal(mask, ~padded[0, 1:-1, 1:-1])
+        self.assertEqual(processor.set_image.call_args.args[0].size, (12, 12))
+
+    def test_unusable_foreground_fails_before_reconstruction(self):
+        processor = MagicMock()
+        processor.set_text_prompt.return_value = {
+            "masks": np.ones((1, 10, 10), dtype=bool),
+            "scores": np.array([0.98]),
+        }
+        with self.assertRaisesRegex(ValueError, "no usable foreground"):
+            generate_mask(Image.new("RGB", (10, 10)), processor, "foreground")
+        self.assertEqual(processor.set_text_prompt.call_count, 2)
+
+    def test_bfloat16_confidence_scores(self):
+        import torch
+
+        processor = MagicMock()
+        processor.set_text_prompt.return_value = {
+            "masks": torch.tensor([[[False, True]], [[True, False]]]),
+            "scores": torch.tensor([0.25, 0.75], dtype=torch.bfloat16),
+        }
+        mask = generate_mask(
+            image=Image.new("RGB", (2, 1)),
+            sam3_processor=processor,
+            mode="object_description",
+            object_description="object",
+        )
+        np.testing.assert_array_equal(mask, [[1, 0]])
+
     def test_foreground_mode(self):
         """Test mask generation in foreground mode.
 

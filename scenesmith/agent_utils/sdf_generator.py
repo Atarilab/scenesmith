@@ -32,6 +32,9 @@ from scenesmith.utils.sdf_utils import (
 
 console_logger = logging.getLogger(__name__)
 
+# Keep Drake extensions recognizable across creation, scaling and re-serialization.
+ET.register_namespace("drake", "drake.mit.edu")
+
 
 # Y-up to Z-up coordinate transformation (90° rotation around X-axis).
 # Drake auto-converts Y-up GLTF visual meshes to Z-up on load.
@@ -144,6 +147,7 @@ def generate_drake_sdf(
     physics_analysis: MeshPhysicsAnalysis,
     output_path: Path,
     asset_name: str | None = None,
+    collision_method: str | None = None,
 ) -> Path:
     """Generate Drake SDF file for a simulation asset with visual geometry, collision
     geometry, and physics properties.
@@ -156,6 +160,7 @@ def generate_drake_sdf(
         physics_analysis: Physics properties from VLM analysis (mass, material).
         output_path: Path where SDF file will be saved.
         asset_name: Optional name for the asset (defaults to visual mesh stem).
+        collision_method: Method that actually produced the supplied pieces.
 
     Returns:
         Path to the generated SDF file.
@@ -308,7 +313,7 @@ def generate_drake_sdf(
         collision_mesh_path = output_path.parent / collision_mesh_filename
 
         # Export collision piece (already transformed from Y-up to Z-up).
-        piece_zup.export(collision_mesh_path)
+        piece_zup.export(collision_mesh_path, digits=14)
 
         # Reference in SDF.
         collision_uri = ET.SubElement(collision_mesh_elem, "uri")
@@ -346,6 +351,7 @@ def generate_drake_sdf(
         "mass_kg": float(mass),
         "mass_range_kg": [float(v) for v in physics_analysis.mass_range_kg],
         "inertia_source": inertia_source,
+        "collision_method": collision_method,
         "num_collision_pieces": len(collision_pieces_zup),
         "contact": {
             "friction": contact_props.friction,
@@ -596,9 +602,6 @@ def add_self_collision_filter(sdf_path: Path) -> None:
             f"collision_filter_group already exists in {sdf_path}, skipping."
         )
         return
-
-    # Register Drake namespace for clean prefix output.
-    ET.register_namespace("drake", drake_ns)
 
     # Build the collision filter group element.
     group = ET.SubElement(

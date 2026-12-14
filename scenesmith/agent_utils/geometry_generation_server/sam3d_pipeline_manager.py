@@ -16,7 +16,6 @@ import threading
 import time
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import numpy as np
@@ -27,48 +26,9 @@ from scipy import ndimage
 
 from scenesmith.agent_utils.mesh_utils import load_mesh_as_trimesh
 
+from .sam3d_reconstruction import generate_3d_from_mask, load_reconstruction
+
 console_logger = logging.getLogger(__name__)
-
-
-def _configure_fast_sam3d() -> None:
-    """Make the pinned Fast-SAM3D fork usable outside its authors' environment."""
-    from sam3d_objects.model.backbone.dit.embedder import dino
-    from sam3d_objects.model.backbone.generator.flow_matching import solver
-
-    # The fork imports this missing solver from an unused comparison baseline.
-    if not hasattr(solver, "Euler_easy_ss"):
-
-        class EulerEasySS(solver.ODESolver):
-            def __init__(self, *args, **kwargs):
-                raise NotImplementedError(
-                    "The Fast-SAM3D comparison solver is unavailable"
-                )
-
-        solver.Euler_easy_ss = EulerEasySS
-
-    original_init = dino.Dino.__init__
-    if getattr(original_init, "_scenesmith_dino_defaults", False):
-        return
-
-    def init_with_public_dino(self, *args, **kwargs):
-        if len(args) < 2:
-            kwargs.setdefault("repo_or_dir", "facebookresearch/dinov2:main")
-        if len(args) < 4:
-            kwargs.setdefault("source", "github")
-        original_init(self, *args, **kwargs)
-
-    init_with_public_dino._scenesmith_dino_defaults = True
-    dino.Dino.__init__ = init_with_public_dino
-
-    from fft.fft3d import analyze_voxel_frequency, package_to_tensor
-    from sam3d_objects.pipeline import inference_pipeline
-
-    def score_voxels(values, *, filter_radius=8, **_):
-        spatial, frequency = analyze_voxel_frequency(values, filter_radius)
-        return package_to_tensor(spatial), frequency["hfer"]
-
-    # The upstream helper writes every worker's plots to the same filenames.
-    inference_pipeline.process_and_visualize = score_voxels
 
 
 class SAM3DPipelineManager:
@@ -130,149 +90,14 @@ class SAM3DPipelineManager:
             sam3_checkpoint: Path to SAM3 model checkpoint.
             sam3d_checkpoint: Path to SAM 3D Objects model checkpoint.
         """
-        start_time = time.time()
-        console_logger.debug("Starting _initialize_pipelines...")
-        console_logger.debug(f"PID={__import__('os').getpid()}")
 
-        try:
-            import os
-            import sys
-
-            console_logger.debug("Setting LIDRA_SKIP_INIT=1")
-            # Skip sam3d_objects initialization (init module is not present).
-            os.environ["LIDRA_SKIP_INIT"] = "1"
-
-            # Add SAM3 to path.
-            sam3_path = Path(__file__).parent.parent.parent.parent / "external" / "SAM3"
-            if str(sam3_path) not in sys.path:
-                sys.path.insert(0, str(sam3_path))
-            console_logger.debug(f"Added SAM3 path: {sam3_path}")
-
-            # Both repositories export the same sam3d_objects package.
-            repository = "Fast-SAM3D" if accelerated else "sam-3d-objects"
-            sam3d_path = (sam3_path.parent / repository).resolve()
-            if accelerated and not (sam3d_path / "faster_utils_ss").is_dir():
-                raise ImportError(
-                    f"Fast-SAM3D is missing at {sam3d_path}. "
-                    "See the Fast-SAM3D setup in README.md."
-                )
-            loaded_package = sys.modules.get("sam3d_objects")
-            loaded_file = getattr(loaded_package, "__file__", None)
-            if loaded_file:
-                fast_path = (sam3_path.parent / "Fast-SAM3D").resolve()
-                loaded_fast = Path(loaded_file).resolve().is_relative_to(fast_path)
-                if loaded_fast != accelerated:
-                    raise RuntimeError(
-                        "SAM3D and Fast-SAM3D cannot share a GPU worker. "
-                        "Use the same acceleration setting for all agents."
-                    )
-            if str(sam3d_path) not in sys.path:
-                sys.path.insert(0, str(sam3d_path))
-            console_logger.debug(f"Added SAM3D path: {sam3d_path}")
-
-            console_logger.debug("Importing hydra.utils.instantiate...")
-            from hydra.utils import instantiate
-
-            console_logger.debug("Importing omegaconf.OmegaConf...")
-            from omegaconf import OmegaConf
-
-            console_logger.debug("Importing sam3.model.sam3_image_processor...")
-            from sam3.model.sam3_image_processor import Sam3Processor
-
-            console_logger.debug("Importing sam3.model_builder...")
-            from sam3.model_builder import build_sam3_image_model
-
-            console_logger.debug("All SAM3 imports completed successfully")
-        except ImportError as e:
-            console_logger.error(f"Import failed: {e}")
-            raise ImportError(f"Unable to load {repository}: {e}") from e
-
-        # Monkey-patch render_utils to use gsplat backend instead of inria.
-        # The SAM3D code defaults to "inria" backend which requires
-        # diff_gaussian_rasterization (not available via pip). We have gsplat
-        # installed, so we patch render_multiview to use it instead.
-        console_logger.debug("Patching gsplat backend...")
-        if accelerated:
-            _configure_fast_sam3d()
-        cls._patch_gsplat_backend()
-        console_logger.debug("gsplat backend patched")
-
-        # Clear existing pipelines first.
         if cls._sam3_model is not None:
-            console_logger.debug("Cleaning up existing pipelines...")
             cls._cleanup_existing_pipelines()
-
-        # Initialize SAM3 image model.
-        console_logger.debug(f"Loading SAM3 image model from {sam3_checkpoint}")
-        load_start = time.time()
-        sam3_model = build_sam3_image_model(checkpoint_path=str(sam3_checkpoint))
-        console_logger.debug(f"SAM3 model built in {time.time() - load_start:.2f}s")
-        cls._sam3_model = Sam3Processor(sam3_model)
-        console_logger.debug("Sam3Processor created")
-
-        # Initialize SAM 3D Objects pipeline from Hydra config.
-        console_logger.debug(f"Loading SAM 3D Objects from {sam3d_checkpoint}")
-
-        # Load the pipeline config.
-        checkpoint_dir = Path(sam3d_checkpoint).resolve().parent
-        console_logger.debug(f"Loading config from {sam3d_checkpoint}")
-        config = OmegaConf.load(sam3d_checkpoint)
-        console_logger.debug("Config loaded")
-
-        # Disable model compilation to avoid warmup bug (missing run_layout_model
-        # method). This follows the official demo.py pattern.
-        config.compile_model = False
-
-        # Use nvdiffrast rendering engine for full quality (matches demo_text_to_3d.py).
-        # Pre-initializing nvdiffrast before Warp (via _pre_init_nvdiffrast) ensures
-        # CUDA context compatibility between the two libraries.
-        config.rendering_engine = "nvdiffrast"
-        if accelerated:
-            fast_configs = sam3d_path / "checkpoints" / "hf"
-            config.ss_generator_config_path = str(
-                fast_configs / "ss_generator_faster.yaml"
-            )
-            config.slat_generator_config_path = str(
-                fast_configs / "slat_generator_faster.yaml"
-            )
-
-        # Update paths to be absolute from checkpoint directory.
-        for key in config.keys():
-            if key.endswith(("_path", "_ckpt_path", "_config_path")):
-                if config[key] and not Path(config[key]).is_absolute():
-                    config[key] = str(checkpoint_dir / config[key])
-        console_logger.debug("Config paths updated")
-
-        # Use Hydra to instantiate the entire pipeline with all nested configs.
-        # This properly handles depth_model, preprocessors, and other nested components.
-        console_logger.debug("Instantiating SAM3D pipeline (this may take a while)...")
-        instantiate_start = time.time()
-        cls._sam3d_pipeline = instantiate(config)
-        if accelerated:
-            # Match the parameters used by the upstream single-object example.
-            cls._sam3d_pipeline.ss_params = {
-                "ss_faster_stride": 3,
-                "ss_warmup": 2,
-                "ss_order": 1,
-                "ss_momentum_beta": 0.5,
-            }
-            cls._sam3d_pipeline.slat_params = {
-                "slat_thresh": 1.5,
-                "slat_warmup": 3,
-                "slat_token_ratio": 0.1,
-            }
-            cls._sam3d_pipeline.mesh_params = {
-                "mesh_spectral_threshold_low": 0.5,
-                "mesh_spectral_threshold_high": 0.7,
-            }
-            cls._sam3d_pipeline.enable_mesh = True
-        console_logger.debug(
-            f"SAM3D pipeline instantiated in {time.time() - instantiate_start:.2f}s"
-        )
-
-        console_logger.info(
-            f"SAM3D pipelines initialized successfully in "
-            f"{time.time() - start_time:.2f} seconds"
+        cls._sam3_model = load_segmentation(sam3_checkpoint)
+        cls._sam3d_pipeline = load_reconstruction(
+            Path(__file__).resolve().parents[3] / "external",
+            sam3d_checkpoint,
+            accelerated=accelerated,
         )
 
     @classmethod
@@ -318,70 +143,6 @@ class SAM3DPipelineManager:
             console_logger.warning(f"nvdiffrast pre-initialization failed: {e}")
 
     @classmethod
-    def _patch_gsplat_backend(cls) -> None:
-        """Monkey-patch SAM3D render_utils to use gsplat backend.
-
-        The SAM3D code defaults to "inria" backend for Gaussian rendering, which
-        requires the diff_gaussian_rasterization package (not available on PyPI,
-        must be built from source). We have gsplat installed instead, so we patch
-        render_multiview to pass backend="gsplat" to render_frames.
-
-        This patch only affects render_multiview which is called during texture
-        baking. It wraps the original function to inject the backend option.
-        """
-        try:
-            from sam3d_objects.model.backbone.tdfy_dit.utils import render_utils
-
-            # Check if already patched.
-            if hasattr(render_utils, "_original_render_multiview"):
-                console_logger.debug("render_utils already patched for gsplat backend")
-                return
-
-            # Store original function.
-            original_render_multiview = render_utils.render_multiview
-
-            def patched_render_multiview(sample, resolution=512, nviews=30):
-                """Patched render_multiview that uses gsplat backend."""
-                r = 2
-                fov = 40
-                cams = [
-                    render_utils.sphere_hammersley_sequence(i, nviews)
-                    for i in range(nviews)
-                ]
-                yaws = [cam[0] for cam in cams]
-                pitchs = [cam[1] for cam in cams]
-                extrinsics, intrinsics = (
-                    render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics(
-                        yaws, pitchs, r, fov
-                    )
-                )
-                # Use gsplat backend instead of default inria.
-                res = render_utils.render_frames(
-                    sample,
-                    extrinsics,
-                    intrinsics,
-                    {
-                        "resolution": resolution,
-                        "bg_color": (0, 0, 0),
-                        "backend": "gsplat",
-                    },
-                )
-                return res["color"], extrinsics, intrinsics
-
-            # Apply patch.
-            render_utils._original_render_multiview = original_render_multiview
-            render_utils.render_multiview = patched_render_multiview
-
-            console_logger.info(
-                "Patched render_utils.render_multiview to use gsplat backend"
-            )
-
-        except ImportError:
-            console_logger.warning(
-                "Could not patch render_utils - SAM3D modules not yet imported"
-            )
-
-    @classmethod
     def reset_pipelines(cls) -> None:
         """Clear all SAM3D pipelines and free GPU memory.
 
@@ -402,6 +163,21 @@ class SAM3DPipelineManager:
     def are_pipelines_loaded(cls) -> bool:
         """Check if pipelines are currently loaded."""
         return cls._sam3_model is not None
+
+
+def load_segmentation(checkpoint: Path) -> Any:
+    """Initialize just the foreground segmenter on this worker's GPU."""
+    import sys
+
+    sam3_path = Path(__file__).resolve().parents[3] / "external" / "SAM3"
+    if str(sam3_path) not in sys.path:
+        sys.path.insert(0, str(sam3_path))
+    from sam3.model.sam3_image_processor import Sam3Processor
+    from sam3.model_builder import build_sam3_image_model
+
+    return Sam3Processor(
+        build_sam3_image_model(checkpoint_path=str(checkpoint), load_from_HF=False)
+    )
 
 
 def generate_mask(
@@ -433,126 +209,61 @@ def generate_mask(
             "object_description is required when mode='object_description'"
         )
 
-    # Set image in processor.
-    inference_state = sam3_processor.set_image(image)
+    if mode == "object_description":
+        mask = _predict_mask(image, sam3_processor, object_description, threshold)
+        if mask is None:
+            raise ValueError(
+                f"No instances detected with prompt '{object_description}'"
+            )
+        return mask.astype(np.uint8)
 
-    if mode == "foreground":
-        # For foreground segmentation, detect "background" and invert the mask.
-        prompt = "background"
-    else:
-        # Use the object description that generated the image for better
-        # segmentation. This provides semantic context about what to segment.
-        prompt = object_description
+    # A thin border artifact can join a subject near the image edge. Retry
+    # with a margin if removing edge components leaves only speckles.
+    for margin in (0, max(1, round(0.08 * min(image.size)))):
+        padded = image
+        if margin:
+            pixels = np.pad(
+                np.asarray(image),
+                ((margin, margin), (margin, margin), (0, 0)),
+                mode="edge",
+            )
+            padded = Image.fromarray(pixels)
+        background = _predict_mask(padded, sam3_processor, "background", threshold)
+        if background is None:
+            continue
+        # Keep only foreground components enclosed by detected background.
+        foreground = ndimage.binary_fill_holes(background) & ~background
+        if margin:
+            foreground = foreground[margin:-margin, margin:-margin]
+        if foreground.size and foreground.mean() >= 0.001:
+            return foreground.astype(np.uint8)
+    raise ValueError("SAM3 found no usable foreground, including with padding")
 
-    # Generate segmentation.
-    # set_text_prompt returns updated inference_state with masks/scores.
+
+def _predict_mask(image, sam3_processor, prompt, threshold) -> np.ndarray | None:
+    """Return the highest-confidence SAM3 detection as a boolean array."""
     inference_state = sam3_processor.set_text_prompt(
-        state=inference_state, prompt=prompt
+        state=sam3_processor.set_image(image), prompt=prompt
     )
-
-    # Extract results from inference_state.
     masks = inference_state["masks"]
     scores = inference_state["scores"]
 
     # Convert tensors to numpy (move from GPU to CPU if needed).
     if torch.is_tensor(scores):
+        # CUDA autocast can produce bfloat16 scores, which NumPy cannot read.
+        if scores.dtype == torch.bfloat16:
+            scores = scores.float()
         scores = scores.cpu().numpy()
     if torch.is_tensor(masks):
         masks = masks.cpu().numpy()
 
-    # Check if any masks were detected.
     if len(scores) == 0:
-        raise ValueError(
-            f"No instances detected with prompt '{prompt}'. "
-            "Try a different image or lower confidence threshold."
-        )
+        return None
 
-    # Select mask with highest confidence.
-    best_mask_idx = np.argmax(scores)
-    mask = masks[best_mask_idx]
-
-    # Squeeze any extra dimensions to ensure mask is 2D (H, W).
+    mask = masks[np.argmax(scores)]
     while mask.ndim > 2:
         mask = np.squeeze(mask, axis=0)
-
-    # Invert mask if in foreground mode (we detected background).
-    if mode == "foreground":
-        mask = ~mask
-
-    # Convert to binary mask (H, W) with values in {0, 1}.
-    if mask.dtype != np.uint8:
-        mask = (mask > threshold).astype(np.uint8)
-
-    # Remove edge-connected white regions (artifacts from background inversion).
-    # Only apply in foreground mode - object_description mode may have objects at edges.
-    if mode == "foreground":
-        labeled, _ = ndimage.label(mask)
-
-        # Find labels that touch any edge.
-        edge_labels = set()
-        edge_labels.update(labeled[0, :].flatten())  # top edge
-        edge_labels.update(labeled[-1, :].flatten())  # bottom edge
-        edge_labels.update(labeled[:, 0].flatten())  # left edge
-        edge_labels.update(labeled[:, -1].flatten())  # right edge
-        edge_labels.discard(0)  # 0 is background, not an artifact
-
-        # Zero out edge-connected components.
-        for label in edge_labels:
-            mask[labeled == label] = 0
-
-    return mask
-
-
-def generate_3d_from_mask(
-    image: Image.Image,
-    mask: np.ndarray,
-    sam3d_pipeline: Any,
-    output_path: Path,
-    *,
-    accelerated: bool = False,
-) -> None:
-    """Generate 3D mesh from image and mask using SAM 3D Objects.
-
-    Args:
-        image: Input image (PIL Image).
-        mask: Binary segmentation mask (H, W) with values in {0, 1}.
-        sam3d_pipeline: SAM 3D Objects pipeline instance.
-        output_path: Path where the generated 3D mesh will be saved.
-        accelerated: Compute the per-object spectrum for Fast-SAM3D.
-    """
-    # Convert image to numpy array (H, W, 3).
-    image_np = np.array(image)
-
-    # Convert mask to uint8 with values 0-255.
-    mask_uint8 = (mask * 255).astype(np.uint8)
-
-    # Merge mask into RGBA image (H, W, 4).
-    # Mask becomes the alpha channel (0=transparent/background, 255=opaque/foreground).
-    rgba_image = np.concatenate([image_np, mask_uint8[..., None]], axis=-1)
-
-    if accelerated:
-        from fft.fft2d import calculate_hfer_robust
-
-        # Fast-SAM3D uses the foreground mask spectrum to set mesh aggregation.
-        with TemporaryDirectory() as directory:
-            # Use an uncompressed image so OpenCV can preserve alpha without libpng.
-            crop_path = Path(directory) / "masked_object.tiff"
-            Image.fromarray(rgba_image).save(crop_path)
-            sam3d_pipeline.hfer_2d = float(calculate_hfer_robust(str(crop_path)))
-
-    # Generate 3D mesh using SAM 3D Objects pipeline.
-    # Pass RGBA image with mask=None (mask is in alpha channel).
-    output = sam3d_pipeline.run(
-        rgba_image,
-        mask=None,
-        with_mesh_postprocess=True,
-        with_texture_baking=True,
-        with_layout_postprocess=True,
-        use_vertex_color=False,  # Use UV-mapped textures from texture baking
-    )
-
-    # Export GLB mesh.
-    output["glb"].export(str(output_path))
+    return mask > threshold
 
 
 def generate_with_sam3d(
@@ -567,6 +278,7 @@ def generate_with_sam3d(
     use_pipeline_caching: bool = True,
     *,
     accelerated: bool = False,
+    remote=None,
 ) -> None:
     """Generate 3D geometry from a 2D image using SAM3D pipeline.
 
@@ -595,7 +307,7 @@ def generate_with_sam3d(
     # Verify CUDA is available before attempting SAM3D generation.
     from .cuda_env_setup import ensure_cuda_env
 
-    if not ensure_cuda_env():
+    if remote is None and not ensure_cuda_env():
         raise RuntimeError(
             "SAM3D requires CUDA 12.x for nvdiffrast JIT compilation. "
             "Please install CUDA toolkit or set CUDA_HOME environment variable."
@@ -603,24 +315,35 @@ def generate_with_sam3d(
 
     start_time = time.time()
 
-    # Get pipelines from manager.
-    sam3_processor, sam3d_pipeline = SAM3DPipelineManager.get_pipelines(
-        sam3_checkpoint=sam3_checkpoint,
-        sam3d_checkpoint=sam3d_checkpoint,
-        accelerated=accelerated,
-    )
+    if remote is None:
+        sam3_processor, sam3d_pipeline = SAM3DPipelineManager.get_pipelines(
+            sam3_checkpoint=sam3_checkpoint,
+            sam3d_checkpoint=sam3d_checkpoint,
+            accelerated=accelerated,
+        )
+    else:
+        if not accelerated:
+            raise ValueError("Remote reconstruction requires Fast-SAM3D")
+        sam3_processor = load_segmentation(sam3_checkpoint)
 
     # Load image.
     image = Image.open(image_path).convert("RGB")
 
     # Generate mask.
-    mask = generate_mask(
-        image=image,
-        sam3_processor=sam3_processor,
-        mode=mode,
-        object_description=object_description,
-        threshold=threshold,
-    )
+    with (
+        torch.inference_mode(),
+        torch.autocast("cuda", dtype=torch.bfloat16, enabled=remote is not None),
+    ):
+        mask = generate_mask(
+            image=image,
+            sam3_processor=sam3_processor,
+            mode=mode,
+            object_description=object_description,
+            threshold=threshold,
+        )
+
+    if any(np.count_nonzero(mask.any(axis=axis)) < 2 for axis in (0, 1)):
+        raise ValueError("SAM3 mask needs at least two occupied rows and columns")
 
     if debug_folder:
         # Save mask visualization.
@@ -635,13 +358,20 @@ def generate_with_sam3d(
         masked_image.save(debug_folder / f"{image_path.stem}_masked.png")
 
     # Generate 3D mesh.
-    generate_3d_from_mask(
-        image=image,
-        mask=mask,
-        sam3d_pipeline=sam3d_pipeline,
-        output_path=output_path,
-        accelerated=accelerated,
-    )
+    if remote is None:
+        generate_3d_from_mask(
+            image=image,
+            mask=mask,
+            sam3d_pipeline=sam3d_pipeline,
+            output_path=output_path,
+            accelerated=accelerated,
+        )
+    else:
+        # Leave room for Blender while the cluster computes the mesh.
+        del sam3_processor
+        gc.collect()
+        torch.cuda.empty_cache()
+        remote.reconstruct(image, mask, output_path)
 
     # Validate output mesh file.
     if not output_path.exists():

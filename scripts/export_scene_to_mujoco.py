@@ -35,9 +35,18 @@ import yaml
 from PIL import Image
 from pydrake.all import Quaternion, RigidTransform, RotationMatrix
 
+from scenesmith.agent_utils.coacd_sdf import prepare_collisions
 from scenesmith.agent_utils.drake_utils import create_plant_from_dmd
 from scenesmith.agent_utils.house import HouseScene
 from scenesmith.agent_utils.room import ObjectType, SceneObject, UniqueID
+from scenesmith.sim_export.collision_audit import audit_collisions
+from scenesmith.sim_export.geom_groups import (
+    COACD,
+    GROUND_GRID,
+    PRIMITIVE,
+    VISUAL,
+    hull_color,
+)
 from scenesmith.utils.sdf_utils import parse_scale
 
 console_logger = logging.getLogger(__name__)
@@ -579,6 +588,7 @@ def create_mujoco_spec_with_environment(
 
     # Ground plane geom.
     ground = spec.worldbody.add_geom(name="ground_plane")
+    ground.group = GROUND_GRID
     ground.type = mujoco.mjtGeom.mjGEOM_PLANE
     ground.size = [0, 0, 0.05]
     ground.pos = [0, 0, -0.001]
@@ -907,6 +917,7 @@ def process_sdf_model(
         console_logger.warning(f"No model element in SDF: {sdf_path}")
         return []
 
+    prepare_collisions(sdf_path, model=model_elem, export_dir=meshes_dir)
     # Check if SDF model is marked static.
     static_elem = model_elem.find("static")
     sdf_is_static = static_elem is not None and static_elem.text.lower() == "true"
@@ -1460,6 +1471,7 @@ def compile_and_write_mjcf(
 
     with open(output_path, "w") as f:
         f.write(xml_string)
+    audit_collisions(output_path)
 
     console_logger.info(f"Exported MJCF to: {output_path}")
     console_logger.info(f"Mesh assets in: {meshes_dir}")
@@ -1755,7 +1767,7 @@ def add_geom_from_sdf(
     if is_collision:
         geom.contype = 1
         geom.conaffinity = 1
-        geom.group = 3  # Collision geoms in group 3 (toggle with key 3 in viewer)
+        geom.group = PRIMITIVE
 
         surface_elem = geom_elem.find("surface")
         if surface_elem is not None:
@@ -1768,7 +1780,7 @@ def add_geom_from_sdf(
     else:
         geom.contype = 0
         geom.conaffinity = 0
-        geom.group = 0  # Visual geoms in group 0 (toggle with key 0 in viewer)
+        geom.group = VISUAL
 
     # Handle geometry types.
     box_elem = geometry_elem.find("box")
@@ -1945,6 +1957,9 @@ def add_geom_from_sdf(
 
             geom.type = mujoco.mjtGeom.mjGEOM_MESH
             geom.meshname = mesh_name
+            if is_collision:
+                geom.group = COACD
+                geom.rgba = hull_color(geom_name)
 
             # Apply material/color (visual geoms only).
             if not is_collision:

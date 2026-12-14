@@ -5,7 +5,10 @@ from .indoor_scene_generation import IndoorSceneGenerationExperiment
 
 # Each key has to be a yaml file under '[project_root]/configurations/experiment'
 # without .yaml suffix.
-exp_registry = dict(indoor_scene_generation=IndoorSceneGenerationExperiment)
+exp_registry = dict(
+    indoor_scene_generation=IndoorSceneGenerationExperiment,
+    robot_planning_generation=IndoorSceneGenerationExperiment,
+)
 
 
 def build_experiment(cfg: DictConfig) -> BaseExperiment:

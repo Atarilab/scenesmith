@@ -19,6 +19,7 @@ from omegaconf import DictConfig, OmegaConf
 from scenesmith.agent_utils.articulated_retrieval_server import (
     ArticulatedRetrievalServer,
 )
+from scenesmith.agent_utils.articulated_retrieval_server.config import ArticulatedConfig
 from scenesmith.agent_utils.geometry_generation_server import GeometryGenerationServer
 from scenesmith.agent_utils.house import HouseLayout, HouseScene, RoomGeometry
 from scenesmith.agent_utils.hssd_retrieval_server import HssdRetrievalServer
@@ -43,7 +44,7 @@ from scenesmith.manipuland_agents.stateful_manipuland_agent import (
 )
 from scenesmith.utils.logging import ConsoleLogger, FileLoggingContext
 from scenesmith.utils.parallel import run_parallel_isolated
-from scenesmith.utils.print_utils import bold_green, yellow
+from scenesmith.utils.print_utils import bold_green
 from scenesmith.wall_agents.stateful_wall_agent import StatefulWallAgent
 
 console_logger = logging.getLogger(__name__)
@@ -553,6 +554,20 @@ def _generate_room(
                 render_gpu_id=render_gpu_id,
             )
             try:
+                if "_inventory" in cfg_dict:
+                    from scenesmith.agent_utils.scene_inventory import (
+                        Inventory,
+                        populate_room,
+                    )
+
+                    populate_room(
+                        scene,
+                        house_layout,
+                        Inventory.model_validate(cfg_dict["_inventory"]),
+                        furniture_agent.asset_manager,
+                    )
+                    logger.log_scene(scene=scene, name="final_scene")
+                    return scene
                 asyncio.run(furniture_agent.add_furniture(scene=scene))
             finally:
                 # Always cleanup server subprocesses.
@@ -1330,6 +1345,21 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
 
         # Determine backend - use furniture agent config (they should match).
         backend = self.cfg.furniture_agent.asset_manager.get("backend", "hunyuan3d")
+        execution = self.cfg.get("mesh_execution", {"backend": "local"})
+        remote = execution["backend"] == "slurm"
+        if remote:
+            if (
+                backend != "sam3d"
+                or not self.cfg.furniture_agent.asset_manager.sam3d.accelerated
+            ):
+                raise ValueError("Slurm reconstruction requires Fast-SAM3D")
+            from scenesmith.agent_utils.geometry_generation_server.slurm import (
+                existing_master,
+            )
+
+            existing_master(execution.host, execution.get("control_path"))
+        elif execution["backend"] != "local":
+            raise ValueError(f"Unknown mesh execution backend: {execution['backend']}")
 
         # Prepare SAM3D config if using SAM3D backend.
         sam3d_config = None
@@ -1340,6 +1370,8 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
                 "sam3d_checkpoint": str(sam3d_cfg.sam3d_checkpoint),
                 "accelerated": sam3d_cfg.get("accelerated", False),
             }
+            if remote:
+                sam3d_config["slurm"] = OmegaConf.to_container(execution, resolve=True)
 
         console_logger.info(
             f"Starting geometry generation server ({backend}) on "
@@ -1349,6 +1381,7 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
         self.geometry_server = GeometryGenerationServer(
             host=server_config.host,
             port=server_config.port,
+            preload_pipeline=not remote,
             backend=backend,
             sam3d_config=sam3d_config,
             log_file=self.output_dir / "experiment.log",
@@ -1485,34 +1518,35 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
             self.objaverse_server = None
 
     def _start_articulated_server(self) -> None:
-        """Start articulated retrieval server (if articulated strategy is enabled)."""
-        # Check if articulated strategy is enabled for any agent.
-        furniture_articulated_enabled = (
-            self.cfg.furniture_agent.asset_manager.router.strategies.articulated.enabled
-        )
-        manipuland_articulated_enabled = (
-            self.cfg.manipuland_agent.asset_manager.router.strategies.articulated.enabled
-        )
-        wall_articulated_enabled = (
-            self.cfg.wall_agent.asset_manager.router.strategies.articulated.enabled
-        )
-        ceiling_articulated_enabled = (
-            self.cfg.ceiling_agent.asset_manager.router.strategies.articulated.enabled
-        )
-
-        if not (
-            furniture_articulated_enabled
-            or manipuland_articulated_enabled
-            or wall_articulated_enabled
-            or ceiling_articulated_enabled
+        """Share installed dataset indexes across placement agents."""
+        sources = {}
+        top_k = []
+        for agent in (
+            self.cfg.furniture_agent,
+            self.cfg.wall_agent,
+            self.cfg.ceiling_agent,
+            self.cfg.manipuland_agent,
         ):
+            manager = agent.asset_manager
+            if not (
+                manager.router.enabled and manager.router.strategies.articulated.enabled
+            ):
+                continue
+            datasets = ArticulatedConfig.from_config(manager.articulated)
+            for name, source in datasets.enabled_sources.items():
+                if name in sources and sources[name] != source:
+                    raise ValueError(f"Conflicting paths for shared dataset '{name}'")
+                sources[name] = source
+            top_k.append(datasets.use_top_k)
+
+        if not sources:
+            console_logger.info(
+                "No articulated retrieval indexes enabled and installed"
+            )
             return
 
-        # Get server configuration from experiment config.
         server_config = self.cfg.experiment.articulated_retrieval_server
-
-        # Get articulated data configuration from furniture agent config.
-        articulated_config = self.cfg.furniture_agent.asset_manager.articulated
+        articulated_config = ArticulatedConfig(sources=sources, use_top_k=max(top_k))
 
         retrieval_device = _get_retrieval_gpu_device()
         console_logger.info(
@@ -1766,6 +1800,29 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
                         )
                         return
 
+                    inventory = pipeline_cfg.get("inventory")
+                    if inventory:
+                        from scenesmith.agent_utils.scene_inventory import plan_inventory
+
+                        if (
+                            start_stage not in ("floor_plan", "furniture")
+                            or stop_stage != "manipuland"
+                        ):
+                            raise ValueError(
+                                "Inventory furnishing runs from a layout to a complete scene"
+                            )
+                        plan = plan_inventory(
+                            house_layout,
+                            prompt,
+                            inventory,
+                            cfg_dict["furniture_agent"]["openai"],
+                        )
+                        (scene_dir / "inventory.json").write_text(
+                            plan.model_dump_json(indent=2)
+                        )
+                        # Keep plans local to the current scene in multi-prompt runs.
+                        cfg_dict = {**cfg_dict, "_inventory": plan.model_dump()}
+
                     # Stages 2-4: Furniture, wall objects, and manipulands (per-room).
                     # Determine room-level start/stop stages.
                     room_start_stage = (
@@ -1807,6 +1864,10 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
 
                     # Build HouseScene from generated rooms.
                     house_scene = HouseScene(layout=house_layout, rooms=rooms)
+                    if inventory:
+                        # No intermediate agent stages in a single-pass inventory.
+                        house_scene.assemble(cfg=cfg_dict)
+                        return
 
                     # Assemble house with intermediate snapshots filtered by object type.
                     # Each snapshot includes objects from completed stages only.
@@ -1981,12 +2042,32 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
         cfg_dict = OmegaConf.to_container(self.cfg, resolve=True)
 
         try:
-            # Start GPU servers (CUDA init happens here).
-            self._start_geometry_server()
-            self._start_hssd_server()
-            self._start_objaverse_server()
-            self._start_articulated_server()
-            self._start_materials_server()
+            # Layout-only runs use no object generators. Bundled room finishes
+            # also work without a CLIP index when thin coverings are disabled.
+            stages = PIPELINE_STAGES[
+                PIPELINE_STAGES.index(start_stage) : PIPELINE_STAGES.index(stop_stage) + 1
+            ]
+            if stop_stage != "floor_plan":
+                self._start_geometry_server()
+                self._start_hssd_server()
+                self._start_objaverse_server()
+                self._start_articulated_server()
+            needs_finishes = (
+                "floor_plan" in stages
+                and self.cfg.floor_plan_agent.materials.use_retrieval_server
+            )
+            needs_coverings = any(
+                self.cfg[agent].asset_manager.router.strategies.thin_covering.enabled
+                for stage, agent in (
+                    ("furniture", "furniture_agent"),
+                    ("wall_mounted", "wall_agent"),
+                    ("ceiling_mounted", "ceiling_agent"),
+                    ("manipuland", "manipuland_agent"),
+                )
+                if stage in stages
+            )
+            if needs_finishes or (needs_coverings and not pipeline_cfg.get("inventory")):
+                self._start_materials_server()
 
             if num_workers == 1:
                 self._run_serial_generation(
@@ -2007,8 +2088,6 @@ class IndoorSceneGenerationExperiment(BaseExperiment):
             # Log clear completion message.
             console_logger.info("=" * 60)
             console_logger.info(bold_green("ALL SCENES COMPLETED!"))
-            console_logger.info("=" * 60)
-            console_logger.info(yellow("Press Ctrl+C to exit the script."))
             console_logger.info("=" * 60)
 
         finally:

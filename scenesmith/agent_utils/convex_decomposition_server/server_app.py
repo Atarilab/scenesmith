@@ -10,138 +10,12 @@ import flask
 import numpy as np
 import trimesh
 
+from scenesmith.agent_utils.convex_decomposition import (
+    condition_convex_pieces,
+    decompose_coacd,
+)
+
 console_logger = logging.getLogger(__name__)
-
-
-def _hull_surface_samples(mesh: trimesh.Trimesh, max_samples: int = 128) -> np.ndarray:
-    """Sample representative surface points on a convex hull for surface-fit checks."""
-    pts = [mesh.vertices, mesh.triangles_center]
-    if len(mesh.faces) > 0 and max_samples > 0:
-        sampled, _ = trimesh.sample.sample_surface(mesh, max_samples, seed=18)
-        pts.append(sampled)
-    return np.vstack(pts)
-
-
-def _signed_distance_batched(
-    mesh: trimesh.Trimesh, points: np.ndarray, batch_size: int = 256
-) -> np.ndarray:
-    """Compute signed distances in batches (positive inside, negative outside)."""
-    return np.concatenate(
-        [
-            trimesh.proximity.signed_distance(mesh, points[i : i + batch_size])
-            for i in range(0, len(points), batch_size)
-        ]
-    )
-
-
-def _is_valid_3d_hull(hull: trimesh.Trimesh, min_volume: float = 1e-8) -> bool:
-    """Return True if a convex hull is finite, rank-3, and above minimum volume."""
-    vertices = np.asarray(hull.vertices, dtype=float)
-    if vertices.ndim != 2 or vertices.shape[1] != 3 or vertices.shape[0] < 4:
-        return False
-    if not np.isfinite(vertices).all():
-        return False
-    centered = vertices - vertices.mean(axis=0, keepdims=True)
-    extents = np.ptp(vertices, axis=0)
-    scale = max(float(np.max(extents)), 1.0)
-    if np.linalg.matrix_rank(centered, tol=max(scale * 1e-6, 1e-9)) < 3:
-        return False
-    return float(abs(hull.volume)) >= min_volume
-
-
-def _cap_hull_vertices(hull: trimesh.Trimesh, max_vertices: int) -> trimesh.Trimesh:
-    """Cap convex hull vertex count for PhysX/MuJoCo compatibility."""
-    if max_vertices <= 0 or len(hull.vertices) <= max_vertices:
-        return hull
-    # Farthest-point sampling from centroid preserves extremal hull corners.
-    verts = np.asarray(hull.vertices, dtype=float)
-    centroid = verts.mean(axis=0)
-    selected = [int(np.argmax(np.linalg.norm(verts - centroid, axis=1)))]
-    min_dists = np.linalg.norm(verts - verts[selected[0]], axis=1)
-    while len(selected) < max_vertices:
-        nxt = int(np.argmax(min_dists))
-        if min_dists[nxt] <= 1e-12:
-            break
-        selected.append(nxt)
-        min_dists = np.minimum(min_dists, np.linalg.norm(verts - verts[nxt], axis=1))
-    reduced = trimesh.Trimesh(vertices=verts[selected]).convex_hull
-    return reduced if _is_valid_3d_hull(reduced) else hull
-
-
-def condition_convex_pieces(
-    source_mesh: trimesh.Trimesh,
-    raw_pieces: list[trimesh.Trimesh],
-    max_vertices_per_hull: int = 64,
-    min_hull_volume: float = 1e-8,
-    surface_fit_tolerance_m: float | None = None,
-) -> list[trimesh.Trimesh]:
-    """Sanitize and condition convex decomposition hulls for MuJoCo & PhysX.
-
-    1. Converts each piece to a clean outward-wound convex hull and drops
-       rank-deficient or tiny-volume slivers that fail MuJoCo qhull or PhysX.
-    2. Caps per-hull vertex count (default 64) for fast, valid PhysX cooking.
-    3. Optionally applies conservative inward skin-insetting on watertight source
-       meshes when a hull protrudes outside the visual surface beyond
-       ``surface_fit_tolerance_m``.
-    4. Guarantees at least one valid convex hull (falling back to source hull).
-    """
-    can_audit_surface = (
-        surface_fit_tolerance_m is not None
-        and surface_fit_tolerance_m > 0
-        and source_mesh.is_watertight
-        and source_mesh.is_volume
-        and len(source_mesh.faces) <= 50000
-    )
-
-    conditioned: list[trimesh.Trimesh] = []
-    for piece in raw_pieces:
-        if len(piece.vertices) < 4:
-            continue
-        try:
-            hull = piece.convex_hull
-        except Exception:
-            continue
-        if not _is_valid_3d_hull(hull, min_volume=min_hull_volume):
-            continue
-
-        hull = _cap_hull_vertices(hull, max_vertices=max_vertices_per_hull)
-
-        if can_audit_surface and surface_fit_tolerance_m is not None:
-            centroid = hull.center_mass.copy()
-            original = hull.vertices.copy()
-            hull_extents = np.maximum(hull.extents.copy(), 1e-5)
-            keep_below = 0.85 * surface_fit_tolerance_m
-            for inset in (0.0, 0.0005, 0.001, 0.002, 0.0035, 0.005):
-                axis_scale = np.maximum(0.5, 1.0 - 2.0 * inset / hull_extents)
-                candidate_verts = centroid + axis_scale * (original - centroid)
-                candidate = trimesh.Trimesh(
-                    vertices=candidate_verts, faces=hull.faces.copy()
-                )
-                try:
-                    sd = _signed_distance_batched(
-                        source_mesh, _hull_surface_samples(candidate, max_samples=64)
-                    )
-                    observed_outside = max(0.0, float(-sd.min()))
-                except Exception:
-                    break
-                hull = candidate
-                if observed_outside <= keep_below:
-                    break
-
-        if _is_valid_3d_hull(hull, min_volume=min_hull_volume):
-            conditioned.append(hull)
-
-    if not conditioned and len(source_mesh.vertices) >= 4:
-        try:
-            fallback = _cap_hull_vertices(
-                source_mesh.convex_hull, max_vertices=max_vertices_per_hull
-            )
-            if _is_valid_3d_hull(fallback, min_volume=1e-12):
-                conditioned.append(fallback)
-        except Exception:
-            pass
-
-    return conditioned
 
 
 class ConvexDecompositionServerApp(flask.Flask):
@@ -310,61 +184,7 @@ class ConvexDecompositionServerApp(flask.Flask):
         Returns:
             List of convex pieces as dicts with vertices and faces.
         """
-        # Extract CoACD parameters.
-        threshold = data.get("threshold", 0.05)
-        max_convex_hull = data.get("max_convex_hull", -1)
-        preprocess_mode = data.get("preprocess_mode", "auto")
-        preprocess_resolution = data.get("preprocess_resolution", 50)
-        resolution = data.get("resolution", 2000)
-        mcts_nodes = data.get("mcts_nodes", 20)
-        mcts_iterations = data.get("mcts_iterations", 150)
-        mcts_max_depth = data.get("mcts_max_depth", 3)
-        pca = data.get("pca", False)
-        merge = data.get("merge", True)
-        decimate = data.get("decimate", False)
-        max_ch_vertex = data.get("max_ch_vertex", 256)
-        extrude = data.get("extrude", False)
-        extrude_margin = data.get("extrude_margin", 0.01)
-        apx_mode = data.get("apx_mode", "ch")
-        seed = data.get("seed", 0)
-
-        console_logger.debug(f"CoACD params: threshold={threshold}")
-
-        # Run CoACD convex decomposition.
-        coacd_mesh = coacd.Mesh(mesh.vertices, mesh.faces)
-        coacd_result = coacd.run_coacd(
-            coacd_mesh,
-            threshold=threshold,
-            max_convex_hull=max_convex_hull,
-            preprocess_mode=preprocess_mode,
-            preprocess_resolution=preprocess_resolution,
-            resolution=resolution,
-            mcts_nodes=mcts_nodes,
-            mcts_iterations=mcts_iterations,
-            mcts_max_depth=mcts_max_depth,
-            pca=pca,
-            merge=merge,
-            decimate=decimate,
-            max_ch_vertex=max_ch_vertex,
-            extrude=extrude,
-            extrude_margin=extrude_margin,
-            apx_mode=apx_mode,
-            seed=seed,
-        )
-
-        # Convert to trimesh pieces and condition for PhysX/MuJoCo compatibility.
-        raw_meshes = [
-            trimesh.Trimesh(vertices=vertices, faces=faces)
-            for vertices, faces in coacd_result
-        ]
-        max_hull_verts = int(data.get("physx_max_vertices_per_hull", max_ch_vertex))
-        surface_tol = data.get("surface_fit_tolerance_m")
-        conditioned = condition_convex_pieces(
-            source_mesh=mesh,
-            raw_pieces=raw_meshes,
-            max_vertices_per_hull=max_hull_verts,
-            surface_fit_tolerance_m=float(surface_tol) if surface_tol else None,
-        )
+        conditioned = decompose_coacd(mesh, data)
 
         # Convert to response format.
         pieces = []

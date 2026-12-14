@@ -53,7 +53,7 @@ prompt: |
      ["arched", "arc", "bent", "curved", "overhanging", "extending arm"],
      REJECT with error:
      "Arched/curved floor lamps are physically unstable. Use straight vertical designs only."
-  9. Select appropriate strategy chain for each item (see strategies below)
+  9. Select one strategy for each item (see strategies below)
   10. PRESERVE original description/style EXACTLY - do NOT add extra attributes
   </task>
 
@@ -67,6 +67,9 @@ prompt: |
   </style_preservation>
 
   <strategies>
+  Use ["articulated"] alone for an object with moving parts, including themed
+  designs. Preserve the requested motion and appearance in the description.
+  Use ["generated"] for a rigid object.
   Choose strategy using this priority order:
 
   PRIORITY 1 - Thin coverings (always first):
@@ -77,17 +80,9 @@ prompt: |
     - "tileable": Pattern repeats across surface (rugs, carpets with patterns).
     - "single_image": One image spans entire surface (not typical for furniture).
 
-  PRIORITY 2 - Articulated furniture (only if NOT branded/themed):
-  - ["articulated", "generated"]: Furniture with doors, drawers, hinges, or moving parts
-    BUT ONLY if description is generic (no brand/franchise theming).
-    Examples: "wardrobe", "cabinet", "dresser", "fridge", "wooden toy box with hinged lid"
-
-    EXCEPTION - Use ["generated"] only if description includes:
-    - Brand/franchise themes: "Frozen-themed", "Disney", "Star Wars", "Marvel", "Pixar"
-    - Character references: "Elsa and Anna", "Mickey Mouse", "Spider-Man"
-    - Franchise-specific motifs: "snowflake motifs from Frozen", "lightsaber designs"
-    Articulated assets come from pre-existing libraries with fixed textures/colors.
-    Branded theming CANNOT be applied to pre-existing articulated assets.
+  PRIORITY 2 - Articulated furniture:
+  - ["articulated"]: Objects with doors, drawers, hinges, sliding panels or other joints.
+    Examples: wardrobe, cabinet, dresser, fridge, hinged door, folding ladder.
 
   PRIORITY 3 - Generated (default):
   - ["generated"]: All other furniture.
@@ -102,7 +97,7 @@ prompt: |
         "short_name": "string (lowercase_with_underscores)",
         "dimensions": [width, depth, height],
         "object_type": "FURNITURE|EITHER",
-        "strategies": ["generated"],
+        "strategies": ["articulated"] | ["generated"] | ["thin_covering"],
         "thin_covering_type": "tileable|single_image|null (only for thin_covering)"
       }
     ],
@@ -162,7 +157,7 @@ prompt: |
       "short_name": "wardrobe",
       "dimensions": [1.2, 0.6, 2.0],
       "object_type": "FURNITURE",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": "antique wardrobe with clothes",
     "discarded_manipulands": ["clothes"]
@@ -176,7 +171,7 @@ prompt: |
       "short_name": "fridge",
       "dimensions": [0.7, 0.7, 1.8],
       "object_type": "FURNITURE",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null,
     "discarded_manipulands": null
@@ -330,7 +325,7 @@ prompt: |
       "short_name": "toy_box",
       "dimensions": [1.0, 0.45, 0.55],
       "object_type": "FURNITURE",
-      "strategies": ["generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null,
     "discarded_manipulands": null
@@ -344,7 +339,7 @@ prompt: |
       "short_name": "toy_box",
       "dimensions": [1.0, 0.45, 0.55],
       "object_type": "FURNITURE",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null,
     "discarded_manipulands": null
@@ -358,7 +353,7 @@ prompt: |
       "short_name": "wardrobe",
       "dimensions": [1.2, 0.6, 2.0],
       "object_type": "FURNITURE",
-      "strategies": ["generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null,
     "discarded_manipulands": null

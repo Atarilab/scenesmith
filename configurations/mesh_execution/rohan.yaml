@@ -1,0 +1,13 @@
+# Only multiplex an existing authenticated SSH connection. No new logins.
+backend: slurm
+host: rohan
+control_path: ${oc.env:SCENESMITH_SSH_CONTROL_PATH,null}
+conda_init: miniconda3/etc/profile.d/conda.sh
+environment: sam3d-objects
+checkpoint: workspace/embody/submodules/sam-3d-objects/checkpoints/hf/pipeline.yaml
+extra_packages: .cache/scenesmith/sam3d-objects/sm86
+partition: rtx_a6000_interactive
+cpus: 4
+memory_gb: 48
+minutes: 30
+timeout_s: 2400

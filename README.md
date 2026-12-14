@@ -56,7 +56,7 @@ Code for "SceneSmith: Agentic Generation of Simulation-Ready Indoor Scenes".
 - [Data Setup](#-data-setup)
   - [HSSD](#hssd-dataset-setup)
   - [Objaverse](#objaverse-objectthor-setup)
-  - [Articulated Objects](#articulated-object-datasets)
+  - [Articulated Objects](#articulated-objects)
   - [AmbientCG Materials](#ambientcg-pbr-materials)
 - [Scene Generation](#-scene-generation)
   - [Multi-GPU Support](#multi-gpu-support)
@@ -106,7 +106,7 @@ pre-commit install
 > **Important:** Installation is not complete yet. The default configuration requires
 > additional data and model checkpoints. After installing dependencies, continue with:
 > 1. [SAM3D Backend](#sam3d-backend) - 3D asset generation (default backend)
-> 2. [Articulated Objects (ArtVIP)](#artvip-setup) - Articulated furniture
+> 2. [Articulated objects](#articulated-objects) with Articraft, ArtVIP or PartNet-Mobility
 > 3. [AmbientCG Materials](#ambientcg-pbr-materials) - PBR materials
 
 ### Multi-GPU Rendering Support (Optional)
@@ -166,6 +166,14 @@ run `bash scripts/install_fast_sam3d.sh` from the repository root.
 Set `fast_sam3d=false` on the SceneSmith command line to select the original SAM3D
 reconstruction code for an experiment.
 
+SceneSmith builds GPU extensions with the same CUDA major version as PyTorch.
+The pinned PyTorch 2.5.1 Linux wheel uses CUDA 12. A recent NVIDIA driver
+can run these extensions even when the system's default toolkit is CUDA 13.
+Both the installer and the geometry worker honor a compatible `CUDA_HOME` and
+otherwise select the newest compatible compiler, including toolkits installed
+under `.venv/cuda-*`. To check the selection, run
+`.venv/bin/python scenesmith/agent_utils/geometry_generation_server/cuda_env_setup.py`.
+
 Higher-quality asset generation but requires 32GB GPU memory.
 **This is the backend used in the paper.**
 
@@ -199,8 +207,8 @@ Higher-quality asset generation but requires 32GB GPU memory.
 
 ### Environment Variables
 
-Scene planning and visual analysis default to GPT-6.2 Sol through Codex. Asset
-and context images use GPT-6.2 Astra and the built-in Codex image tool. Both
+Scene planning and visual analysis default to GPT-6.3 Astra through Codex. Asset
+and context images also use GPT-6.3 Astra and the built-in Codex image tool. Both
 use the signed-in ChatGPT plan. Install the
 [Codex CLI](https://learn.chatgpt.com/docs/cli/reference) in the environment
 running SceneSmith and sign in with ChatGPT using `codex login`.
@@ -311,22 +319,19 @@ docker compose run --rm scenesmith pytest tests/unit/ -x
 > Before running scene generation, you must download and mount the required data.
 > The default configuration requires:
 > 1. [SAM3D checkpoints](#sam3d-checkpoints) (mounted via `external/checkpoints/`)
-> 2. [Articulated Objects (ArtVIP)](#artvip-setup) (mounted via `data/`)
+> 2. [Articulated objects](#articulated-objects) with Articraft or datasets mounted via `data/`
 > 3. [AmbientCG Materials](#ambientcg-pbr-materials) (mounted via `data/`)
 
 ---
 
 ## 💾 Data Setup
 
-SceneSmith supports multiple asset and material sources. The **default configuration**
-requires three data dependencies:
+By default SceneSmith uses Astra through Codex for reference images and
+[Fast-SAM3D](#sam3d-backend) for rigid meshes. For objects with moving parts,
+configure at least one [articulated source](#articulated-objects). Download
+[AmbientCG materials](#ambientcg-pbr-materials) for walls, floors and surfaces.
 
-1. **Fast-SAM3D** - 3D asset generation backend (see [installation above](#sam3d-backend))
-2. **ArtVIP** - Articulated furniture (cabinets, drawers, etc.)
-3. **AmbientCG Materials** - PBR materials for walls, floors, and surfaces
-
-HSSD, Objaverse, and PartNet-Mobility are **optional alternative** asset sources
-that can be enabled via configuration overrides.
+HSSD and Objaverse remain available as optional rigid asset sources.
 
 ### HSSD Dataset Setup
 
@@ -402,12 +407,33 @@ For asset retrieval using the ObjectThor subset of Objaverse:
      general_asset_source: "objaverse"  # Use Objaverse retrieval
    ```
 
-### Articulated Object Datasets
+### Articulated objects
 
-For articulated objects (cabinets with doors, drawers, etc.), we support two datasets:
-PartNet-Mobility and ArtVIP. Both require preprocessing to convert to our SDF format.
+SceneSmith asks Articraft to generate a mechanism first. If generation fails
+or the SDF has no movable joint, SceneSmith searches the installed ArtVIP and
+PartNet-Mobility indexes. If neither source yields a working mechanism, the
+request fails. This applies to furniture, wall and ceiling fixtures, and small
+objects. The Bayesian benchmark uses Articraft directly for its mechanisms.
 
-Note that the quality (both mesh quality and joint quality) of the PartNet-Mobility dataset is very low.
+Set `SCENESMITH_ARTICRAFT_DIR` to an Articraft checkout with its own
+`.venv/bin/python`, or install it in `external/Articraft` or `../Articraft`.
+Configure the model and provider in Articraft. For versions that export USDZ,
+install Articraft's simulation dependencies (`uv sync --group sim` from its
+checkout) to enable MuJoCo export. Native MJCF exports are also supported.
+Generated mechanisms are cached in `data/articraft_cache`.
+
+To run the USDZ version of Articraft with the signed-in Codex client, add
+these overrides to a SceneSmith furniture run. Articraft still builds and
+checks the mechanism. This mode uses text prompts and requires textures to
+be disabled.
+
+```sh
+furniture_agent.asset_manager.articulated.sources.articraft.provider=codex \
+furniture_agent.asset_manager.articulated.sources.articraft.model=gpt-6.3-astra
+```
+
+For dataset retrieval, use processed SDFs with the corresponding CLIP indexes.
+SceneSmith skips datasets without the required files.
 
 #### PartNet-Mobility Setup
 
@@ -452,19 +478,9 @@ Note that the quality (both mesh quality and joint quality) of the PartNet-Mobil
 
 #### ArtVIP Setup
 
-We provide preprocessed ArtVIP assets (converted to Drake SDFormat with collision
-geometries and CLIP embeddings) on HuggingFace:
-
-```sh
-# Download VHACD variant (recommended — tighter collision geometries)
-huggingface-cli download nepfaff/scenesmith-preprocessed-data \
-    artvip/artvip_vhacd.tar.gz --repo-type dataset --local-dir .
-mkdir -p data/artvip_sdf
-tar xzf artvip/artvip_vhacd.tar.gz -C data/artvip_sdf
-rm -rf artvip
-```
-
-Alternatively, download the CoACD variant (can produce faster simulations):
+The ArtVIP CoACD archive contains Drake SDFormat assets and CLIP embeddings.
+SceneSmith also accepts existing V-HACD installations and rebuilds their
+mesh colliders when materializing assets.
 ```sh
 huggingface-cli download nepfaff/scenesmith-preprocessed-data \
     artvip/artvip_coacd.tar.gz --repo-type dataset --local-dir .
@@ -496,27 +512,21 @@ python scripts/test_asset_retrieval.py \
 
 This renders multi-view images of retrieved objects for visual inspection.
 
-#### Enable Articulated Retrieval
+#### Select articulated sources
 
-Add articulated sources to your agent configuration:
+All placement agents share these defaults in `configurations/config.yaml`.
 
 ```yaml
-# In configurations/furniture_agent/base_furniture_agent.yaml
-asset_manager:
-  router:
-    enabled: true
-  articulated:
-    use_top_k: 5  # Number of CLIP candidates before bbox ranking
-    sources:
-      partnet_mobility:
-        enabled: false  # Disabled by default (low quality)
-        data_path: data/partnet_mobility_sdf
-        embeddings_path: data/partnet_mobility_sdf/embeddings
-      artvip:
-        enabled: true  # Enabled by default
-        data_path: data/artvip_sdf
-        embeddings_path: data/artvip_sdf/embeddings
+articulated_sources:
+  articraft: true
+  artvip: true
+  partnet_mobility: true
 ```
+
+For retrieval only, pass `articulated_sources.articraft=false` on the command
+line. For generation only, pass `articulated_sources.artvip=false` and
+`articulated_sources.partnet_mobility=false`. Each agent's
+`asset_manager.articulated.sources` section holds the individual data paths.
 
 ### AmbientCG PBR Materials
 
@@ -573,6 +583,87 @@ rendering:
 ---
 
 ## 🎬 Scene Generation
+
+Completed scenes export to MuJoCo and USD by default. On a new installation,
+run `bash scripts/setup_mujoco_export.sh` once before generating scenes.
+The [export guide](#export-to-mujoco-and-usd) covers the collision reports
+and re-exporting an existing scene.
+
+### Prompt-driven inventory and simulation
+
+For scenes with explicit quantities, mobile objects and articulated doors, run
+the inventory profile from the repository root. The warehouse example is a
+prompt and material selection in [warehouse.yaml](configurations/example/warehouse.yaml).
+
+```sh
+.venv/bin/python main.py +name=warehouse +example=warehouse mesh_execution=rohan
+```
+
+For a different scene use the same profile with your own prompt.
+
+```sh
+.venv/bin/python main.py +name=workshop +profile=inventory mesh_execution=rohan \
+  'experiment.prompts=["A workshop and an adjacent storeroom joined by a swinging door with a rotating lever. Put two rolling tool carts in the workshop and a steel rack in the storeroom."]'
+```
+
+The profile uses the configured scene model to plan from the finished room
+geometry. Each distinct asset goes through the SceneSmith router. Copies get
+independent poses and simulation bodies. A rolling base can move independently
+of its wheel joints. Opening IDs determine where fixtures attach, including
+which side of a shared wall faces the mechanism. Opening hardware uses the
+same Articraft, ArtVIP and PartNet-Mobility route as other articulated assets.
+
+The profile supports floor-supported objects and fixtures fitted to door or
+window openings. For surface clutter, stacks, ceiling fixtures and wall decor
+use the default staged agents. The inventory profile uses the signed-in Codex
+client, the USDZ version of Articraft, and the simulator environment from
+`scripts/setup_mujoco_export.sh`. The warehouse uses the AmbientCG Concrete034
+material under `data/materials/Concrete034`. If unavailable, override
+`floor_plan_agent.materials.default_floor_material=Wood094_1K-JPG`.
+
+The output directory printed at startup contains one folder per prompt,
+starting with `scene_000/`. Inspect `inventory.json` for descriptions, dimensions, room IDs,
+opening IDs, mobility and poses in room-local metres and degrees.
+The simulation and preview are saved under `mujoco/scene.xml`,
+`mujoco/usd/` and `photoreal/renders/`. To reuse a saved layout and inventory
+in a new output directory, set `RUN` to the earlier run directory.
+
+```sh
+.venv/bin/python main.py +name=replay +profile=inventory mesh_execution=rohan \
+  experiment.pipeline.start_stage=furniture \
+  experiment.pipeline.resume_from_path="$RUN" \
+  experiment.pipeline.inventory="$RUN/scene_000/inventory.json" \
+  'experiment.prompts=["Reuse the saved scene plan."]'
+.venv/bin/python scripts/view_blend_scene.py "$RUN/scene_000/photoreal/house_photoreal.blend"
+```
+
+Replay reuses compatible cached assets. A cache miss triggers generation, so
+keep the exported XML and its meshes together for an exact copy.
+
+### Running Fast-SAM3D through an existing SSH connection
+
+Omit `mesh_execution=rohan` for local inference. This setting also works with
+the ordinary staged agents. The Slurm backend computes SAM3 masks locally,
+then sends masked PNGs and inference code to a GPU worker. The worker reuses
+the loaded model across requests and exits when the local worker closes its
+input. Image generation, Articraft and simulation stay local.
+
+The [Rohan configuration](configurations/mesh_execution/rohan.yaml) uses an
+existing SSH master. It looks for a single owned socket matching
+`/tmp/ssh_cm_*@rohan*:22`. Set `SCENESMITH_SSH_CONTROL_PATH` to the exact
+existing socket for other locations or multiple matches. If the socket is
+missing or stale, the run fails without a new login. No credentials are sent.
+
+For another cluster, copy the YAML under `configurations/mesh_execution/` and
+select its filename stem with `mesh_execution=...`. Configure the remote
+Conda initialization script, environment, checkpoint, and a partition accepting
+`srun`. Paths are relative to the remote home or absolute. The environment
+needs SAM 3D Objects inference dependencies including gsplat and nvdiffrast,
+and locally cached DINOv2 and MoGe weights. Set `extra_packages: null` if
+all dependencies are installed in the environment. The Rohan profile uses
+an isolated CUDA extension directory for the RTX A6000.
+
+### Staged scene generation
 
 ```sh
 python main.py +name=run_name
@@ -737,7 +828,9 @@ parser = Parser(plant)
 parser.package_map().Add("scene", "/path/to/scene_000")
 ```
 
-Note that final scenes after all agent stages are saved to `outputs/YYYY-MM-DD/HH-MM-SS/scene_000/combined_house/`. This includes both a `house.blend` Blender file and a `house.dmd.yaml` Drake file. See below for converting this scene into alternative formats (MuJoCo or USD).
+Final scenes include `scene_000/combined_house/house.blend` and
+`scene_000/combined_house/house.dmd.yaml`. The sibling `scene_000/mujoco/`
+directory contains the simulator exports and validation reports.
 
 The generated output directories can be huge. To remove all files that aren't used in the final scene, use `scripts/clean_scene_output.py`.
 
@@ -749,21 +842,35 @@ SceneSmith's native output format is Drake Directives (`.dmd.yaml`).
 
 ### Export to MuJoCo and USD
 
-MuJoCo and USD export require a separate virtual environment because:
-- `mujoco` is not included in the main venv
-- `mujoco-usd-converter` conflicts with `bpy` (Blender) due to incompatible OpenUSD (`pxr`) versions
+The four placement agents use CoACD for mesh collisions. SceneSmith decomposes
+articulated geometry per link, preserving joint frames and keeping the detailed
+visual meshes separate. Analytic colliders such as floor and wall boxes stay
+exact. The decomposition cache lives under `${XDG_CACHE_HOME:-~/.cache}/scenesmith/coacd`.
+Unmarked mesh colliders and older V-HACD assets are rebuilt on the scene copy
+or in the export directory. The source retrieval datasets stay unchanged.
 
-Setup the MuJoCo export environment:
+Open `scene_000/mujoco/scene.xml` with its `meshes/` directory alongside.
+`collision_report.json` records verified convex mesh counts by link and
+analytic primitive counts. `physics_report.json` records settling and joint
+checks. `sim_export_report.json` records MuJoCo and USD validation results.
+An enabled export that fails validation fails the run.
+
+The export subprocess uses a separate environment because the USD converter
+and Blender require incompatible OpenUSD builds. Set it up once with
+
 ```sh
 ./scripts/setup_mujoco_export.sh
 ```
 
+To export a saved scene or an individual object separately, run
+
 ```sh
 source .mujoco_venv/bin/activate
 
-# Export a generated scene
-python scripts/export_scene_to_mujoco.py outputs/YYYY-MM-DD/HH-MM-SS/scene_000 \
-    -o mujoco_export
+# Rebuild an existing scene and run the simulation checks
+python -m scenesmith.sim_export.cli outputs/YYYY-MM-DD/HH-MM-SS/scene_000 \
+    -o mujoco_export --weld-furniture --keep-unstable-manipulands --usd \
+    --report-json mujoco_export/sim_export_report.json
 
 # Export a standalone SDF model (e.g., robot arm)
 python scripts/export_scene_to_mujoco.py --sdf /path/to/model.sdf -o mujoco_export
@@ -771,9 +878,19 @@ python scripts/export_scene_to_mujoco.py --sdf /path/to/model.sdf -o mujoco_expo
 # Export to USD format (adds usd/ subdirectory)
 python scripts/export_scene_to_mujoco.py --sdf /path/to/model.sdf -o mujoco_export --usd
 
-# View in MuJoCo
-python -m mujoco.viewer --mjcf=mujoco_export/scene.xml
+# Inspect the exported scene in the SceneSmith MuJoCo viewer
+python -m scenesmith.sim_export.viewer mujoco_export
+
+# Start with the hulls for a single object matched by body name
+python -m scenesmith.sim_export.viewer mujoco_export --coacd --body platform_cart
 ```
+
+Press **2** for visual meshes, **3** for color-coded CoACD pieces, or **4**
+for analytic colliders such as wall and floor boxes. Each key selects just
+that layer and keeps the camera in place. Press **Space** to play or pause.
+Add `--png preview.png` to save a still of the selected view.
+The stock MuJoCo viewer uses the same group numbers as independent toggles.
+Group 5 contains the optional ground grid.
 
 The USD output will be in `mujoco_export/usd/`.
 

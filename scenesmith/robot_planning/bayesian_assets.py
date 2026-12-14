@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import tempfile
 import xml.etree.ElementTree as ET
 
 from dataclasses import dataclass
@@ -27,7 +26,6 @@ import trimesh
 from scenesmith.agent_utils.articraft_bridge import (
     ArticraftConfig,
     ArticraftSdfResult,
-    compile_articraft_script,
     generate_articraft_asset,
 )
 from scenesmith.agent_utils.materials import (
@@ -87,18 +85,6 @@ ARTICRAFT_HERO_CATALOG: dict[str, ArticraftHeroSpec] = {
             "with a metallic lever handle on both sides at z=1.02 m."
         ),
         dimensions_xyz=(0.94, 0.14, 2.08),
-        material_hint="painted_metal",
-        min_joints=1,
-    ),
-    "sliding_airlock_door": ArticraftHeroSpec(
-        key="sliding_airlock_door",
-        prompt=(
-            "A framed laboratory sliding airlock door (width 0.94 m along X, depth 0.16 m along Y, "
-            "height 2.08 m along Z, front facing -Y) with a clean industrial U-shaped dark-steel perimeter frame "
-            "with overhead slide rail and a matching solid door panel mounted on a horizontal X-axis PRISMATIC "
-            "sliding joint (range 0.0 to 0.78 meters) with a recessed vertical bar handle at z=1.02 m."
-        ),
-        dimensions_xyz=(0.94, 0.16, 2.08),
         material_hint="painted_metal",
         min_joints=1,
     ),
@@ -193,319 +179,35 @@ ARTICRAFT_HERO_CATALOG: dict[str, ArticraftHeroSpec] = {
 }
 
 
-def _fallback_articraft_sdk_code(spec_key: str) -> str:
-    """Clean build123d + Articraft SDK source used only if LLM generation fails or fast-sdk mode is set."""
-    if spec_key == "wall_switch_panel_3gang":
-        return """from build123d import Align, Axis, Box, Cylinder, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("wall_switch_panel_3gang")
-    plate = model.rigid_body("backplate")
-    plate.add(Box(0.24, 0.028, 0.14, align=(Align.CENTER, Align.MAX, Align.MIN)), name="housing", material=Material.STEEL, color=(0.24, 0.27, 0.31))
-    plate.add(Box(0.21, 0.010, 0.11, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, -0.028, 0.015))), name="faceplate", material=Material.ALUMINUM, color=(0.76, 0.78, 0.80))
-    colors = [(0.86, 0.56, 0.14), (0.18, 0.62, 0.64), (0.76, 0.22, 0.22)]
-    joints = []
-    for i, x in enumerate((-0.065, 0.0, 0.065)):
-        plate.add(Box(0.038, 0.008, 0.056, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((x, -0.036, 0.07))), name=f"bezel_{i}", material=Material.ABS_PLASTIC, color=colors[i])
-        sw = model.rigid_body(f"toggle_{i}")
-        sw.add(Box(0.016, 0.036, 0.022, align=(Align.CENTER, Align.MAX, Align.CENTER)), name="paddle", material=Material.ABS_PLASTIC, color=(0.90, 0.90, 0.88))
-        sw.add(Box(0.018, 0.010, 0.026, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, -0.034, 0.0))), name="tip", material=Material.ABS_PLASTIC, color=colors[i])
-        jname = f"switch_joint_{i}"
-        model.joint(jname, plate.at(Axis((x, -0.038, 0.07), Axis.X.direction)), sw.at(Axis((0.0, 0.0, 0.0), Axis.X.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(-0.45, 0.45)),))
-        joints.append(jname)
-    model.articulation("main", root=plate, joints=joints)
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "hinged_access_door":
-        return """from build123d import Align, Axis, Box, Cylinder, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("hinged_access_door")
-    frame = model.rigid_body("door_frame")
-    frame.add(Box(0.055, 0.14, 2.08, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-0.47, 0.0, 0.0))), name="left_jamb", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-    frame.add(Box(0.055, 0.14, 2.08, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((0.47, 0.0, 0.0))), name="right_jamb", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-    frame.add(Box(0.94, 0.14, 0.06, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, 0.0, 2.08))), name="header", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-
-    leaf = model.rigid_body("door_leaf")
-    leaf.add(Box(0.81, 0.048, 2.00, align=(Align.MIN, Align.CENTER, Align.MIN)), name="panel", material=Material.HARDWOOD, color=(0.56, 0.42, 0.28))
-    leaf.add(Box(0.14, 0.09, 0.025, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((0.70, -0.055, 1.02))), name="handle_front", material=Material.ALUMINUM, color=(0.78, 0.80, 0.82))
-    leaf.add(Box(0.14, 0.09, 0.025, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((0.70, 0.055, 1.02))), name="handle_back", material=Material.ALUMINUM, color=(0.78, 0.80, 0.82))
-
-    model.joint("door_hinge", frame.at(Axis((-0.41, -0.025, 0.01), Axis.Z.direction)), leaf.at(Axis((0.0, 0.0, 0.0), Axis.Z.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(0.0, 1.55)),))
-    model.articulation("main", root=frame, joints=["door_hinge"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "sliding_airlock_door":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("sliding_airlock_door")
-    frame = model.rigid_body("door_frame")
-    frame.add(Box(0.055, 0.14, 2.08, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-0.47, 0.0, 0.0))), name="left_jamb", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-    frame.add(Box(0.055, 0.14, 2.08, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((0.47, 0.0, 0.0))), name="right_jamb", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-    frame.add(Box(0.94, 0.14, 0.06, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, 0.0, 2.08))), name="header", material=Material.STEEL, color=(0.20, 0.23, 0.27))
-
-    leaf = model.rigid_body("door_leaf")
-    leaf.add(Box(0.81, 0.048, 2.00, align=(Align.MIN, Align.CENTER, Align.MIN)), name="panel", material=Material.HARDWOOD, color=(0.56, 0.42, 0.28))
-    leaf.add(Box(0.14, 0.09, 0.025, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((0.70, -0.055, 1.02))), name="handle_front", material=Material.ALUMINUM, color=(0.78, 0.80, 0.82))
-    leaf.add(Box(0.14, 0.09, 0.025, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((0.70, 0.055, 1.02))), name="handle_back", material=Material.ALUMINUM, color=(0.78, 0.80, 0.82))
-
-    model.joint("door_slide", frame.at(Axis((-0.41, -0.025, 0.01), Axis.X.direction)), leaf.at(Axis((0.0, 0.0, 0.0), Axis.X.direction)), dofs=(JointDOF(JointAxis.TRANS_Z, limits=(0.0, 0.78)),))
-    model.articulation("main", root=frame, joints=["door_slide"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "wall_utility_cabinet":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("wall_utility_cabinet")
-    body = model.rigid_body("cabinet_body")
-    w, d, h, t = 0.68, 0.34, 0.76, 0.022
-    body.add(Box(w, d, t, align=(Align.CENTER, Align.CENTER, Align.MIN)), name="bottom", material=Material.STEEL, color=(0.28, 0.32, 0.38))
-    body.add(Box(w, d, t, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, 0.0, h))), name="top", material=Material.STEEL, color=(0.28, 0.32, 0.38))
-    body.add(Box(t, d, h - 2*t, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-w/2, 0.0, t))), name="left", material=Material.STEEL, color=(0.28, 0.32, 0.38))
-    body.add(Box(t, d, h - 2*t, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((w/2, 0.0, t))), name="right", material=Material.STEEL, color=(0.28, 0.32, 0.38))
-    body.add(Box(w - 2*t, t, h - 2*t, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, d/2, t))), name="back", material=Material.STEEL, color=(0.25, 0.29, 0.34))
-    body.add(Box(w - 2*t, d - t - 0.02, 0.018, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, d/2 - t, h * 0.48))), name="shelf", material=Material.STEEL, color=(0.45, 0.48, 0.52))
-
-    door = model.rigid_body("cabinet_door")
-    door.add(Box(w - 0.01, 0.022, h - 0.01, align=(Align.MIN, Align.MAX, Align.MIN)), name="door_panel", material=Material.STEEL, color=(0.35, 0.42, 0.50))
-    door.add(Box(0.022, 0.036, 0.16, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((w - 0.06, -0.022, h * 0.5))), name="handle", material=Material.ALUMINUM, color=(0.82, 0.84, 0.86))
-
-    model.joint("door_hinge", body.at(Axis((-w/2 + 0.005, -d/2 - 0.004, 0.005), Axis.Z.direction)), door.at(Axis((0.0, 0.0, 0.0), Axis.Z.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(-1.65, 0.0)),))
-    model.articulation("main", root=body, joints=["door_hinge"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "folding_step_ladder":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("folding_step_ladder")
-    front = model.rigid_body("front_frame")
-    # Front rails and 3 wide flat treads (z=0.22, 0.45, 0.68)
-    for sx in (-0.25, 0.25):
-        front.add(Box(0.036, 0.048, 0.88, align=(Align.CENTER, Align.CENTER, Align.MIN)).move(Location((sx, -0.26, 0.0))), name=f"rail_{'l' if sx < 0 else 'r'}", material=Material.ALUMINUM, color=(0.74, 0.77, 0.80))
-    front.add(Box(0.52, 0.036, 0.036, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, -0.26, 0.88))), name="grab_bar", material=Material.ABS_PLASTIC, color=(0.88, 0.62, 0.12))
-    front.add(Box(0.46, 0.22, 0.030, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, -0.24, 0.22))), name="tread_1", material=Material.ALUMINUM, color=(0.30, 0.33, 0.36))
-    front.add(Box(0.46, 0.24, 0.030, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, -0.14, 0.45))), name="tread_2", material=Material.ALUMINUM, color=(0.30, 0.33, 0.36))
-    front.add(Box(0.48, 0.30, 0.034, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, -0.02, 0.68))), name="top_platform", material=Material.ALUMINUM, color=(0.86, 0.60, 0.14))
-
-    rear = model.rigid_body("rear_legs")
-    for sx in (-0.24, 0.24):
-        rear.add(Box(0.034, 0.042, 0.68, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((sx, 0.20, 0.0))), name=f"rear_leg_{'l' if sx < 0 else 'r'}", material=Material.ALUMINUM, color=(0.68, 0.71, 0.75))
-    rear.add(Box(0.48, 0.030, 0.036, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((0.0, 0.20, -0.34))), name="rear_brace", material=Material.ALUMINUM, color=(0.68, 0.71, 0.75))
-
-    model.joint("spreader_hinge", front.at(Axis((0.0, 0.12, 0.68), Axis.X.direction)), rear.at(Axis((0.0, 0.0, 0.0), Axis.X.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(0.0, 0.40)),))
-    model.articulation("main", root=front, joints=["spreader_hinge"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "tool_chest_3drawer":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("tool_chest_3drawer")
-    shell = model.rigid_body("chest_shell")
-    w, d, h, t = 0.78, 0.48, 0.86, 0.024
-    shell.add(Box(w, d, 0.04, align=(Align.CENTER, Align.CENTER, Align.MIN)), name="base", material=Material.STEEL, color=(0.18, 0.19, 0.21))
-    shell.add(Box(w + 0.02, d + 0.02, 0.032, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, 0.0, h))), name="worktop", material=Material.HARDWOOD, color=(0.58, 0.44, 0.30))
-    shell.add(Box(t, d, h - 0.072, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-w/2, 0.0, 0.04))), name="left_wall", material=Material.STEEL, color=(0.68, 0.16, 0.15))
-    shell.add(Box(t, d, h - 0.072, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((w/2, 0.0, 0.04))), name="right_wall", material=Material.STEEL, color=(0.68, 0.16, 0.15))
-    shell.add(Box(w - 2*t, t, h - 0.072, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, d/2, 0.04))), name="back_wall", material=Material.STEEL, color=(0.62, 0.15, 0.14))
-
-    joints = []
-    dw, dd, dh = w - 2*t - 0.016, d - t - 0.03, 0.22
-    for i, z0 in enumerate((0.06, 0.32, 0.58)):
-        dr = model.rigid_body(f"drawer_{i}")
-        dr.add(Box(dw, dd, 0.016, align=(Align.CENTER, Align.CENTER, Align.MIN)), name="bottom", material=Material.STEEL, color=(0.24, 0.25, 0.27))
-        dr.add(Box(dw + 0.012, 0.022, dh, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, -dd/2, 0.0))), name="front", material=Material.STEEL, color=(0.76, 0.18, 0.16))
-        dr.add(Box(0.016, dd, dh - 0.04, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-dw/2, 0.0, 0.016))), name="side_l", material=Material.STEEL, color=(0.30, 0.31, 0.34))
-        dr.add(Box(0.016, dd, dh - 0.04, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((dw/2, 0.0, 0.016))), name="side_r", material=Material.STEEL, color=(0.30, 0.31, 0.34))
-        dr.add(Box(dw - 0.032, 0.016, dh - 0.04, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, dd/2, 0.016))), name="back", material=Material.STEEL, color=(0.30, 0.31, 0.34))
-        dr.add(Box(0.28, 0.026, 0.024, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, -dd/2 - 0.022, dh * 0.62))), name="handle", material=Material.ALUMINUM, color=(0.82, 0.84, 0.86))
-        jname = f"drawer_{i}_slide"
-        model.joint(jname, shell.at(Axis((0.0, -0.01, z0), (0.0, -1.0, 0.0))), dr.at(Axis((0.0, 0.0, 0.0), (0.0, -1.0, 0.0))), dofs=(JointDOF(JointAxis.TRANS_Z, limits=(0.0, 0.34)),))
-        joints.append(jname)
-    model.articulation("main", root=shell, joints=joints)
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "double_door_cabinet":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("double_door_cabinet")
-    body = model.rigid_body("cabinet_body")
-    w, d, h, t = 0.96, 0.46, 0.92, 0.024
-    body.add(Box(w, d, 0.03, align=(Align.CENTER, Align.CENTER, Align.MIN)), name="bottom", material=Material.HARDWOOD, color=(0.64, 0.50, 0.36))
-    body.add(Box(w, d, 0.03, align=(Align.CENTER, Align.CENTER, Align.MAX)).move(Location((0.0, 0.0, h))), name="top", material=Material.HARDWOOD, color=(0.64, 0.50, 0.36))
-    body.add(Box(t, d, h - 0.06, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-w/2, 0.0, 0.03))), name="left", material=Material.HARDWOOD, color=(0.60, 0.47, 0.33))
-    body.add(Box(t, d, h - 0.06, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((w/2, 0.0, 0.03))), name="right", material=Material.HARDWOOD, color=(0.60, 0.47, 0.33))
-    body.add(Box(w - 2*t, t, h - 0.06, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, d/2, 0.03))), name="back", material=Material.HARDWOOD, color=(0.55, 0.43, 0.30))
-    body.add(Box(w - 2*t, d - t - 0.03, 0.022, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, d/2 - t, h * 0.50))), name="shelf", material=Material.HARDWOOD, color=(0.68, 0.55, 0.40))
-
-    dw = w/2 - 0.008
-    dl = model.rigid_body("door_left")
-    dl.add(Box(dw, 0.022, h - 0.02, align=(Align.MIN, Align.MAX, Align.MIN)), name="panel", material=Material.HARDWOOD, color=(0.56, 0.43, 0.30))
-    dl.add(Box(0.022, 0.032, 0.16, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((dw - 0.04, -0.022, h * 0.52))), name="handle", material=Material.STEEL, color=(0.20, 0.22, 0.25))
-
-    dr = model.rigid_body("door_right")
-    dr.add(Box(dw, 0.022, h - 0.02, align=(Align.MAX, Align.MAX, Align.MIN)), name="panel", material=Material.HARDWOOD, color=(0.56, 0.43, 0.30))
-    dr.add(Box(0.022, 0.032, 0.16, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((-dw + 0.04, -0.022, h * 0.52))), name="handle", material=Material.STEEL, color=(0.20, 0.22, 0.25))
-
-    model.joint("door_left_hinge", body.at(Axis((-w/2 + 0.004, -d/2 - 0.004, 0.01), Axis.Z.direction)), dl.at(Axis((0.0, 0.0, 0.0), Axis.Z.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(-1.65, 0.0)),))
-    model.joint("door_right_hinge", body.at(Axis((w/2 - 0.004, -d/2 - 0.004, 0.01), Axis.Z.direction)), dr.at(Axis((0.0, 0.0, 0.0), Axis.Z.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(0.0, 1.65)),))
-    model.articulation("main", root=body, joints=["door_left_hinge", "door_right_hinge"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "hinged_lid_bin":
-        return """from build123d import Align, Axis, Box, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("hinged_lid_bin")
-    bin_body = model.rigid_body("bin_body")
-    w, d, h, t = 0.50, 0.38, 0.31, 0.024
-    bin_body.add(Box(w, d, t, align=(Align.CENTER, Align.CENTER, Align.MIN)), name="bottom", material=Material.ABS_PLASTIC, color=(0.20, 0.36, 0.56))
-    bin_body.add(Box(t, d, h - t, align=(Align.MIN, Align.CENTER, Align.MIN)).move(Location((-w/2, 0.0, t))), name="left", material=Material.ABS_PLASTIC, color=(0.20, 0.36, 0.56))
-    bin_body.add(Box(t, d, h - t, align=(Align.MAX, Align.CENTER, Align.MIN)).move(Location((w/2, 0.0, t))), name="right", material=Material.ABS_PLASTIC, color=(0.20, 0.36, 0.56))
-    bin_body.add(Box(w - 2*t, t, h - t, align=(Align.CENTER, Align.MIN, Align.MIN)).move(Location((0.0, -d/2, t))), name="front", material=Material.ABS_PLASTIC, color=(0.20, 0.36, 0.56))
-    bin_body.add(Box(w - 2*t, t, h - t, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, d/2, t))), name="back", material=Material.ABS_PLASTIC, color=(0.20, 0.36, 0.56))
-
-    lid = model.rigid_body("bin_lid")
-    lid.add(Box(w + 0.01, d + 0.01, 0.028, align=(Align.CENTER, Align.MAX, Align.MIN)), name="lid_panel", material=Material.ABS_PLASTIC, color=(0.88, 0.68, 0.14))
-    lid.add(Box(0.14, 0.026, 0.020, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, -d - 0.005, 0.014))), name="latch_lip", material=Material.ABS_PLASTIC, color=(0.18, 0.20, 0.24))
-
-    model.joint("lid_hinge", bin_body.at(Axis((0.0, d/2, h + 0.002), Axis.X.direction)), lid.at(Axis((0.0, 0.0, 0.0), Axis.X.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(0.0, 1.65)),))
-    model.articulation("main", root=bin_body, joints=["lid_hinge"])
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "wheeled_utility_cart":
-        return """from build123d import Align, Axis, Box, Cylinder, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("wheeled_utility_cart")
-    frame = model.rigid_body("cart_frame")
-    w, d = 0.80, 0.48
-    frame.add(Box(w, d, 0.032, align=(Align.CENTER, Align.CENTER, Align.MIN)).move(Location((0.0, 0.0, 0.16))), name="lower_deck", material=Material.STEEL, color=(0.24, 0.36, 0.50))
-    frame.add(Box(w, d, 0.032, align=(Align.CENTER, Align.CENTER, Align.MIN)).move(Location((0.0, 0.0, 0.70))), name="upper_deck", material=Material.STEEL, color=(0.24, 0.36, 0.50))
-    for sx in (-w/2 + 0.025, w/2 - 0.025):
-        for sy in (-d/2 + 0.025, d/2 - 0.025):
-            h_post = 0.66 if sx < 0 else 0.56
-            frame.add(Box(0.032, 0.032, h_post, align=(Align.CENTER, Align.CENTER, Align.MIN)).move(Location((sx, sy, 0.16))), name=f"post_{'l' if sx<0 else 'r'}_{'f' if sy<0 else 'b'}", material=Material.STEEL, color=(0.22, 0.24, 0.28))
-    frame.add(Box(0.032, d, 0.032, align=(Align.CENTER, Align.CENTER, Align.CENTER)).move(Location((-w/2 + 0.025, 0.0, 0.81))), name="push_bar", material=Material.ALUMINUM, color=(0.82, 0.84, 0.86))
-
-    joints = []
-    for idx, (wx, wy) in enumerate(((-0.32, -0.20), (-0.32, 0.20), (0.32, -0.20), (0.32, 0.20))):
-        wh = model.rigid_body(f"wheel_{idx}")
-        wh.add(Cylinder(0.075, 0.034, align=(Align.CENTER, Align.CENTER, Align.CENTER)).rotate(Axis.X, 90), name="tire", material=Material.RUBBER, color=(0.14, 0.15, 0.16))
-        jname = f"wheel_axle_{idx}"
-        model.joint(jname, frame.at(Axis((wx, wy, 0.075), Axis.Y.direction)), wh.at(Axis((0.0, 0.0, 0.0), Axis.Y.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(-3.14159, 3.14159)),))
-        joints.append(jname)
-    model.articulation("main", root=frame, joints=joints)
-    return model
-
-object_model = build_object_model()
-"""
-    if spec_key == "wall_lever_switch":
-        return """from build123d import Align, Axis, Box, Cylinder, Location
-from articraft.sdk import JointAxis, JointDOF, Material, RigidBodyAssembly
-
-def build_object_model() -> RigidBodyAssembly:
-    model = RigidBodyAssembly("wall_lever_switch")
-    box = model.rigid_body("switch_box")
-    box.add(Box(0.20, 0.10, 0.28, align=(Align.CENTER, Align.MAX, Align.MIN)), name="enclosure", material=Material.STEEL, color=(0.22, 0.25, 0.29))
-    box.add(Box(0.16, 0.012, 0.22, align=(Align.CENTER, Align.MAX, Align.MIN)).move(Location((0.0, -0.10, 0.03))), name="warning_plate", material=Material.ABS_PLASTIC, color=(0.90, 0.70, 0.12))
-
-    lever = model.rigid_body("throw_lever")
-    lever.add(Box(0.024, 0.09, 0.024, align=(Align.CENTER, Align.MAX, Align.CENTER)), name="arm", material=Material.STEEL, color=(0.72, 0.75, 0.78))
-    lever.add(Box(0.068, 0.034, 0.034, align=(Align.CENTER, Align.MAX, Align.CENTER)).move(Location((0.0, -0.09, 0.0))), name="grip", material=Material.ABS_PLASTIC, color=(0.82, 0.16, 0.14))
-
-    model.joint("lever_joint", box.at(Axis((0.115, -0.05, 0.14), Axis.X.direction)), lever.at(Axis((0.0, 0.0, 0.0), Axis.X.direction)), dofs=(JointDOF(JointAxis.ROT_Z, limits=(-0.65, 0.65)),))
-    model.articulation("main", root=box, joints=["lever_joint"])
-    return model
-
-object_model = build_object_model()
-"""
-    raise ValueError(f"Unknown Articraft hero key: {spec_key}")
-
-
 def acquire_articraft_hero_asset(
     spec_key: str,
     dest_sdf_dir: Path,
     config: ArticraftConfig | None = None,
-    fast_sdk_only: bool = False,
 ) -> ArticraftSdfResult:
-    """Acquire an articulated hero SDF via Articraft LLM generation (with verified fallback)."""
+    """Generate the requested mechanism and require the scenario's joint count."""
     spec = ARTICRAFT_HERO_CATALOG[spec_key]
-    cfg = config or ArticraftConfig()
-    dest = Path(dest_sdf_dir).resolve()
-
-    if not fast_sdk_only:
-        for attempt in range(2):
-            try:
-                res = generate_articraft_asset(
-                    prompt=spec.prompt,
-                    asset_name=spec.key,
-                    desired_dimensions=spec.dimensions_xyz,
-                    output_dir=dest,
-                    config=cfg,
-                    material_hint=spec.material_hint,
-                    force_regenerate=(attempt > 0),
+    for attempt in range(2):
+        try:
+            result = generate_articraft_asset(
+                prompt=spec.prompt,
+                asset_name=spec.key,
+                desired_dimensions=spec.dimensions_xyz,
+                output_dir=Path(dest_sdf_dir).resolve(),
+                config=config,
+                material_hint=spec.material_hint,
+                force_regenerate=attempt > 0,
+            )
+            if len(result.joints) < spec.min_joints:
+                raise ValueError(
+                    f"Expected at least {spec.min_joints} joints, got {len(result.joints)}"
                 )
-                if len(res.joints) >= spec.min_joints:
-                    return res
-                console_logger.warning(
-                    f"Articraft run for '{spec.key}' had only {len(res.joints)} joint(s) "
-                    f"(expected >= {spec.min_joints}); retrying..."
-                )
-            except Exception as exc:
-                console_logger.warning(
-                    f"Articraft generative attempt {attempt + 1} failed for '{spec.key}': {exc}"
-                )
-
-    console_logger.info(
-        f"Compiling Articraft SDK build123d template for '{spec.key}' -> {dest}"
-    )
-    with tempfile.TemporaryDirectory(prefix=f"articraft-sdk-{spec.key}-") as tmp:
-        script_path = Path(tmp) / "main.py"
-        code = (
-            _fallback_articraft_sdk_code(spec.key)
-            + "\nfrom articraft.sdk import TestContext, TestReport\n\n"
-            + "def run_tests() -> TestReport:\n"
-            + "    ctx = TestContext(object_model)\n"
-            + "    return ctx.report()\n"
-        )
-        script_path.write_text(code, encoding="utf-8")
-        return compile_articraft_script(
-            script_path=script_path,
-            asset_name=spec.key,
-            output_dir=dest,
-            config=cfg,
-            material_hint=spec.material_hint,
-        )
+            return result
+        except Exception as exc:
+            if attempt:
+                raise RuntimeError(
+                    f"Articraft could not generate '{spec.key}' after two attempts: {exc}"
+                ) from exc
+            console_logger.warning("Retrying Articraft for '%s': %s", spec.key, exc)
 
 
 def _export_colored_box_parts_gltf(
@@ -1319,8 +1021,6 @@ def find_sdf_interior_pocket(
 
     xs = np.linspace(x_lo, x_hi, 7)
     ys = np.linspace(y_lo, y_hi, 7)
-    # Collect unique horizontal candidate support heights inside the container.
-    z_samples = np.linspace(bmin[2] + 0.02, bmax[2] - iz - 0.03, 28)
 
     best_cand: tuple[float, float, float] | None = None
     best_score = float("inf")

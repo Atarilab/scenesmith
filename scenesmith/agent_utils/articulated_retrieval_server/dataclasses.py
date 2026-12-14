@@ -50,6 +50,9 @@ class ArticulatedRetrievalServerRequest:
     For non-router single retrieval, use default of 1.
     """
 
+    sources: list[str] | None = None
+    """Limit the shared server to the datasets enabled for this agent."""
+
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization.
 

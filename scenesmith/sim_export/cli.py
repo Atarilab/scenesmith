@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from scenesmith.sim_export.collision_audit import audit_collisions
 from scenesmith.sim_export.config import MuJoCoValidationConfig, SimExportReport
 from scenesmith.sim_export.mujoco_exporter import (
     export_dmd_scene_to_mujoco,
@@ -137,6 +138,7 @@ def run_export_pipeline(
 
             # Re-verify baked MJCF if unstable bodies were removed to confirm clean equilibrium.
             if remove_bodies:
+                audit_collisions(scene_xml)
                 recheck_cfg = MuJoCoValidationConfig(
                     enabled=True,
                     settle_duration_s=1.0,

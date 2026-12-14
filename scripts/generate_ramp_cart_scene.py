@@ -82,7 +82,6 @@ def _guardrail_parts(length_y: float, z_base: float = 0.0) -> list[tuple[list[fl
 def build_ramp_cart_scene(
     output_dir: Path,
     articraft_cfg: ArticraftConfig | None = None,
-    fast_sdk_only: bool = False,
     photoreal_samples: int = 64,
     render_photoreal: bool = True,
     include_g1_preview: bool = True,
@@ -105,7 +104,6 @@ def build_ramp_cart_scene(
         "wheeled_utility_cart",
         assets_dir / "wheeled_utility_cart_raw",
         config=articraft_cfg or ArticraftConfig(),
-        fast_sdk_only=fast_sdk_only,
     )
     cart_sdf = mutate_sdf_latent_parameters(
         source_sdf_path=cart_raw.sdf_path,
@@ -454,7 +452,6 @@ def main() -> int:
     )
     parser.add_argument("--photoreal-samples", type=int, default=64)
     parser.add_argument("--no-render", action="store_true")
-    parser.add_argument("--fast-sdk-only", action="store_true")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -463,7 +460,6 @@ def main() -> int:
     )
     spec = build_ramp_cart_scene(
         output_dir=args.output_dir,
-        fast_sdk_only=args.fast_sdk_only,
         photoreal_samples=args.photoreal_samples,
         render_photoreal=not args.no_render,
     )

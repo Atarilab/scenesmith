@@ -1437,26 +1437,25 @@ class HouseScene:
         else:
             cfg_dict = cfg
         exp_cfg = (cfg_dict or {}).get("experiment") or {}
+        require_exports = bool((exp_cfg.get("pipeline") or {}).get("inventory"))
 
         # 1. Unified MuJoCo physics gate + pose sync + Isaac Lab USD export.
         sim_cfg_raw = exp_cfg.get("sim_export") or {}
         if sim_cfg_raw.get("enabled", False):
-            try:
-                from scenesmith.sim_export.config import SimExportConfig
-                from scenesmith.sim_export.runner import run_sim_export_subprocess
+            from scenesmith.sim_export.config import SimExportConfig
+            from scenesmith.sim_export.runner import run_sim_export_subprocess
 
-                sim_cfg = SimExportConfig.from_dict(sim_cfg_raw)
-                report = run_sim_export_subprocess(
-                    scene_dir=self.house_dir, cfg=sim_cfg
+            sim_cfg = SimExportConfig.from_dict(sim_cfg_raw)
+            report = run_sim_export_subprocess(scene_dir=self.house_dir, cfg=sim_cfg)
+            if not report.passed or (require_exports and report.removed_object_ids):
+                raise RuntimeError(
+                    f"Simulation export failed validation or lost required objects. "
+                    f"{report.errors} See {self.house_dir / 'mujoco' / 'sim_export_report.json'}"
                 )
-                console_logger.info(
-                    f"Sim export complete (passed={report.passed}, "
-                    f"mujoco={report.mujoco_passed}, usd={report.usd_passed})"
-                )
-            except Exception as exc:
-                console_logger.error(
-                    f"Post-assembly sim_export failed: {exc}", exc_info=True
-                )
+            console_logger.info(
+                f"Sim export complete (passed={report.passed}, "
+                f"mujoco={report.mujoco_passed}, usd={report.usd_passed})"
+            )
 
         # 2. Pose-locked Cycles + AgX photorealistic Blender assembly & previews.
         photoreal_cfg_raw = exp_cfg.get("photoreal_blender") or {}
@@ -1475,6 +1474,8 @@ class HouseScene:
                     f"Photoreal Blender complete: {pr_report.get('blend_path')}"
                 )
             except Exception as exc:
+                if require_exports:
+                    raise
                 console_logger.error(
                     f"Post-assembly photoreal_blender failed: {exc}", exc_info=True
                 )

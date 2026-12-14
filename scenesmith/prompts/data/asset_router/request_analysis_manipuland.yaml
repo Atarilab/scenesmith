@@ -34,7 +34,7 @@ prompt: |
      - "basket with items" -> basket + items (split)
      - "coffe mug with saucer" -> mug + saucer (split)
      The fill_container/create_stack tools handle assembly later.
-  6. Select appropriate strategy chain for each item (see strategies below)
+  6. Select one strategy for each item (see strategies below)
   7. PRESERVE original description/style EXACTLY - do NOT add extra attributes
   </task>
 
@@ -50,15 +50,20 @@ prompt: |
   </style_preservation>
 
   <strategies>
+  Use ["articulated"] alone for an object with moving parts, including themed
+  designs. Preserve the requested motion and appearance in the description.
+  Use ["generated"] for a rigid object.
   Choose strategy based on manipuland type:
   - ["thin_covering"]: Flat fabric items placed on surfaces.
     Examples: tablecloth, placemat, table runner, doily, fabric coaster.
     For thin_covering, also set thin_covering_type:
     - "tileable": Pattern repeats across surface (tablecloths, placemats, fabric).
     - "single_image": One image spans entire surface (rare for manipulands).
-  - ["generated"]: All other manipulands (default).
+  - ["articulated"]: Items with moving parts, such as scissors, a laptop,
+    a jewelry box with a hinged lid, or a toolbox with drawers.
+  - ["generated"]: Other rigid manipulands (default).
     Examples: mug, plate, fruit, vase, toy, phone, decoration, flower pot,
-    book, scissors, laptop, jewelry box, toolbox, wood coaster.
+    book, wood coaster.
   </strategies>
 
   <output_schema>
@@ -69,7 +74,7 @@ prompt: |
         "short_name": "string (lowercase_with_underscores)",
         "dimensions": [width, depth, height],
         "object_type": "MANIPULAND|EITHER",
-        "strategies": ["generated"] | ["thin_covering"],
+        "strategies": ["articulated"] | ["generated"] | ["thin_covering"],
         "thin_covering_type": "tileable|single_image|null (only for thin_covering)"
       }
     ],
@@ -158,7 +163,7 @@ prompt: |
         "short_name": "scissors",
         "dimensions": [0.18, 0.06, 0.01],
         "object_type": "MANIPULAND",
-        "strategies": ["generated"]
+        "strategies": ["articulated"]
       },
       {
         "description": "tape",
@@ -179,7 +184,7 @@ prompt: |
       "short_name": "jewelry_box",
       "dimensions": [0.15, 0.1, 0.08],
       "object_type": "MANIPULAND",
-      "strategies": ["generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null
   }

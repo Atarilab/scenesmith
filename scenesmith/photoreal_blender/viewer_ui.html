@@ -1,0 +1,1154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SceneSmith 3D Blend Visualizer</title>
+  <style>
+    :root {
+      --bg: #0c0e13;
+      --panel: rgba(16, 20, 28, 0.84);
+      --panel-hover: rgba(28, 35, 48, 0.92);
+      --border: rgba(255, 255, 255, 0.10);
+      --border-hi: rgba(99, 179, 237, 0.48);
+      --text: #e8edf5;
+      --muted: #8e9bb0;
+      --accent: #3b9eff;
+      --accent-soft: rgba(59, 158, 255, 0.18);
+      --amber: #f5b638;
+      --green: #34d399;
+      --radius: 12px;
+      --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text); font-family: var(--font);
+      user-select: none; -webkit-font-smoothing: antialiased;
+    }
+
+    #canvas-wrap {
+      position: fixed; inset: 0;
+      background: radial-gradient(circle at 50% 25%, #1a2130 0%, #0b0d12 85%);
+    }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
+
+    /* Loading Overlay */
+    #loading {
+      position: fixed; inset: 0; z-index: 90;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; background: rgba(10, 13, 19, 0.92); backdrop-filter: blur(12px);
+      transition: opacity 0.35s ease;
+    }
+    #loading.hidden { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 42px; height: 42px; border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.12);
+      border-top-color: var(--accent);
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #loading-text { font-size: 14px; color: var(--text); letter-spacing: 0.02em; }
+    #loading-sub { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+
+    /* Top Header Pill */
+    #topbar {
+      position: fixed; top: 14px; left: 16px; right: 332px; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      pointer-events: none; transition: right 0.25s ease, opacity 0.25s ease;
+    }
+    body.panel-collapsed #topbar { right: 64px; }
+    body.hud-hidden #topbar,
+    body.hud-hidden #sidebar,
+    body.hud-hidden #bottom-bar,
+    body.hud-hidden #inspector { opacity: 0; pointer-events: none; }
+
+    .pill {
+      pointer-events: auto;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-radius: var(--radius); padding: 8px 14px;
+      display: flex; align-items: center; gap: 10px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+    }
+    .brand-dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: linear-gradient(135deg, #3b9eff, #34d399);
+      box-shadow: 0 0 10px rgba(59, 158, 255, 0.7);
+    }
+    #scene-title { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+    #scene-stats { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+    .mode-switch {
+      display: flex; gap: 4px; padding: 4px;
+    }
+    .mode-btn {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: all 0.16s ease; display: flex; align-items: center; gap: 6px;
+    }
+    .mode-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+    .mode-btn.active {
+      background: var(--accent-soft); color: #8fd0ff; border-color: var(--border-hi);
+    }
+    .mode-btn.amber.active {
+      background: rgba(245, 182, 56, 0.20); color: #ffd479; border-color: rgba(245, 182, 56, 0.55);
+    }
+
+    /* Right Control Sidebar */
+    #sidebar {
+      position: fixed; top: 14px; right: 14px; bottom: 14px; width: 304px; z-index: 25;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border-radius: 14px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+      display: flex; flex-direction: column; overflow: hidden;
+      transition: transform 0.25s ease, opacity 0.25s ease;
+    }
+    body.panel-collapsed #sidebar { transform: translateX(324px); }
+
+    #toggle-sidebar-btn {
+      position: fixed; top: 18px; right: 18px; z-index: 30;
+      width: 36px; height: 36px; border-radius: 10px;
+      background: var(--panel); border: 1px solid var(--border);
+      color: var(--text); cursor: pointer; font-size: 16px;
+      display: none; align-items: center; justify-content: center;
+      backdrop-filter: blur(12px);
+    }
+    body.panel-collapsed #toggle-sidebar-btn { display: flex; }
+
+    .sb-head {
+      padding: 13px 15px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .sb-head h2 { font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #b9c5d8; }
+    .icon-btn {
+      background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border);
+      color: var(--muted); border-radius: 8px; width: 28px; height: 28px;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      font-size: 14px; transition: all 0.15s;
+    }
+    .icon-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.12); }
+
+    .sb-scroll {
+      flex: 1; overflow-y: auto; padding: 12px 14px 16px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .sb-scroll::-webkit-scrollbar { width: 5px; }
+    .sb-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.15); border-radius: 99px; }
+
+    .section {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 10px; padding: 11px 12px;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+    .sec-title {
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.07em; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+
+    .cam-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .cam-btn {
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+      color: var(--text); border-radius: 8px; padding: 8px 9px;
+      font-size: 11.5px; font-weight: 500; cursor: pointer; text-align: left;
+      transition: all 0.15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .cam-btn:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255,255,255,0.22); }
+    .cam-btn.active {
+      background: var(--accent-soft); border-color: var(--border-hi); color: #9ad4ff;
+    }
+
+    .btn-row { display: flex; gap: 6px; }
+    .action-btn {
+      flex: 1; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.06);
+      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all 0.15s;
+    }
+    .action-btn:hover { background: rgba(255, 255, 255, 0.12); }
+    .action-btn.primary {
+      background: linear-gradient(135deg, rgba(59, 158, 255, 0.28), rgba(52, 211, 153, 0.22));
+      border-color: var(--border-hi); color: #d9efff;
+    }
+    .action-btn.primary:hover { filter: brightness(1.15); }
+
+    /* Sliders */
+    .slider-row { display: flex; flex-direction: column; gap: 5px; }
+    .slider-meta { display: flex; justify-content: space-between; font-size: 12px; }
+    .slider-val { font-family: var(--mono); color: #9ad4ff; font-size: 11.5px; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 5px;
+      border-radius: 99px; background: rgba(255, 255, 255, 0.14); outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 15px; height: 15px;
+      border-radius: 50%; background: var(--accent); cursor: pointer;
+      border: 2px solid #fff; box-shadow: 0 0 8px rgba(59, 158, 255, 0.6);
+    }
+
+    /* Checkboxes / Layer Toggles */
+    .toggle-list { display: flex; flex-direction: column; gap: 5px; max-height: 195px; overflow-y: auto; }
+    .toggle-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 7px; border-radius: 7px; cursor: pointer; font-size: 12px;
+      transition: background 0.12s;
+    }
+    .toggle-item:hover { background: rgba(255, 255, 255, 0.06); }
+    .toggle-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .toggle-left span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .toggle-item input { accent-color: var(--accent); cursor: pointer; width: 14px; height: 14px; }
+    .badge {
+      font-size: 10px; font-family: var(--mono); color: var(--muted);
+      background: rgba(255, 255, 255, 0.07); padding: 2px 6px; border-radius: 99px;
+    }
+
+    /* Selected Object Inspector (Bottom Left) */
+    #inspector {
+      position: fixed; left: 16px; bottom: 58px; z-index: 20; width: 292px;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(14px); border-radius: var(--radius);
+      padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+      display: none; flex-direction: column; gap: 7px;
+      transition: opacity 0.2s ease;
+    }
+    #inspector.visible { display: flex; }
+    #insp-name { font-size: 13px; font-weight: 700; color: #9ad4ff; word-break: break-word; }
+    .insp-row { display: flex; justify-content: space-between; font-size: 11.5px; gap: 10px; }
+    .insp-k { color: var(--muted); }
+    .insp-v { color: var(--text); font-family: var(--mono); text-align: right; word-break: break-word; }
+
+    /* Bottom Shortcuts Hint Bar */
+    #bottom-bar {
+      position: fixed; left: 16px; bottom: 14px; z-index: 18;
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      background: var(--panel); border: 1px solid var(--border);
+      backdrop-filter: blur(12px); border-radius: 10px; padding: 7px 13px;
+      font-size: 11.5px; color: var(--muted); transition: opacity 0.25s ease;
+    }
+    kbd {
+      display: inline-block; padding: 1px 5px; margin-right: 3px;
+      border-radius: 4px; background: rgba(255, 255, 255, 0.11);
+      border: 1px solid rgba(255, 255, 255, 0.16); color: var(--text);
+      font-family: var(--mono); font-size: 10.5px;
+    }
+
+    /* Walkthrough Crosshair & Banner */
+    #fps-reticle {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 10px; height: 10px; border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.72);
+      pointer-events: none; z-index: 15; display: none;
+    }
+    #fps-hint {
+      position: fixed; top: 68px; left: 50%; transform: translateX(-50%);
+      z-index: 22; background: rgba(16, 20, 28, 0.92);
+      border: 1px solid var(--border-hi); color: #cde7ff;
+      padding: 8px 16px; border-radius: 99px; font-size: 12.5px;
+      display: none; pointer-events: none;
+    }
+
+    /* Full HD Cycles Render Gallery Modal */
+    #gallery-modal {
+      position: fixed; inset: 0; z-index: 80;
+      background: rgba(6, 8, 12, 0.90); backdrop-filter: blur(14px);
+      display: none; flex-direction: column; padding: 20px 26px; gap: 14px;
+    }
+    #gallery-modal.open { display: flex; }
+    .gal-head {
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .gal-head h3 { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+    .gal-stage {
+      flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+      position: relative;
+    }
+    #gal-img {
+      max-width: 100%; max-height: 100%; object-fit: contain;
+      border-radius: 12px; border: 1px solid var(--border);
+      box-shadow: 0 18px 60px rgba(0, 0, 0, 0.65);
+    }
+    .gal-nav {
+      position: absolute; top: 50%; transform: translateY(-50%);
+      width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(20, 25, 36, 0.85); border: 1px solid var(--border);
+      color: var(--text); font-size: 20px; cursor: pointer;
+    }
+    .gal-nav:hover { background: var(--accent-soft); border-color: var(--border-hi); }
+    #gal-prev { left: 10px; }
+    #gal-next { right: 10px; }
+    .gal-thumbs {
+      display: flex; gap: 10px; justify-content: center; overflow-x: auto; padding: 4px 0;
+    }
+    .gal-thumb {
+      width: 136px; flex-shrink: 0; cursor: pointer; border-radius: 8px; overflow: hidden;
+      border: 2px solid transparent; background: rgba(255, 255, 255, 0.04); transition: all 0.15s;
+    }
+    .gal-thumb img { width: 100%; height: 76px; object-fit: cover; display: block; }
+    .gal-thumb span {
+      display: block; padding: 4px 6px; font-size: 10.5px; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
+    }
+    .gal-thumb.active { border-color: var(--accent); }
+    .gal-thumb.active span { color: var(--text); }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+
+  <div id="loading">
+    <div class="spinner"></div>
+    <div id="loading-text">Loading 3D Blender Scene...</div>
+    <div id="loading-sub">Fetching PBR geometry & textures</div>
+  </div>
+
+  <!-- Top Bar -->
+  <div id="topbar">
+    <div class="pill">
+      <div class="brand-dot"></div>
+      <div>
+        <div id="scene-title">SceneSmith Visualizer</div>
+        <div id="scene-stats">Initializing...</div>
+      </div>
+    </div>
+
+    <div class="pill mode-switch">
+      <button id="btn-orbit" class="mode-btn active" title="Orbit / Pan / Zoom (Tab)">Orbit</button>
+      <button id="btn-walk" class="mode-btn" title="First-Person WASD Walkthrough (Tab)">Walk (WASD)</button>
+      <button id="btn-cutaway" class="mode-btn amber" title="Hide ceiling & front walls for dollhouse view (C)">Dollhouse Cutaway</button>
+      <button id="btn-gallery" class="mode-btn" title="View offline Cycles renders (G)" style="display:none;">Cycles Renders</button>
+    </div>
+  </div>
+
+  <button id="toggle-sidebar-btn" title="Show Controls">☰</button>
+
+  <!-- Right Control Sidebar -->
+  <aside id="sidebar">
+    <div class="sb-head">
+      <h2>Scene Controls</h2>
+      <div style="display:flex; gap:6px;">
+        <button id="btn-reset-cam" class="icon-btn" title="Reset Camera">↺</button>
+        <button id="btn-collapse" class="icon-btn" title="Collapse Panel">✕</button>
+      </div>
+    </div>
+
+    <div class="sb-scroll">
+      <!-- Cameras -->
+      <div class="section" id="sec-cameras">
+        <div class="sec-title"><span>Cameras</span><span class="badge" id="cam-count">0</span></div>
+        <div class="cam-grid" id="cam-grid"></div>
+      </div>
+
+      <!-- Articulated Pivots (auto-shown if door/joints exist) -->
+      <div class="section" id="sec-pivots" style="display:none;">
+        <div class="sec-title"><span>Articulation</span><span class="badge">LIVE</span></div>
+        <div id="pivot-controls" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
+
+      <!-- Lighting & Shading -->
+      <div class="section">
+        <div class="sec-title"><span>Lighting &amp; Display</span></div>
+        <div class="slider-row">
+          <div class="slider-meta"><span>Exposure (AgX)</span><span class="slider-val" id="val-exp">1.15</span></div>
+          <input id="sl-exp" type="range" min="0.40" max="2.40" step="0.05" value="1.15" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-meta"><span>Reflections (IBL)</span><span class="slider-val" id="val-ibl">0.55</span></div>
+          <input id="sl-ibl" type="range" min="0.00" max="1.60" step="0.05" value="0.55" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-meta"><span>Scene Lights</span><span class="slider-val" id="val-lights">1.00</span></div>
+          <input id="sl-lights" type="range" min="0.00" max="2.50" step="0.05" value="1.00" />
+        </div>
+        <div style="display:flex; gap:12px; padding-top:2px;">
+          <label class="toggle-item" style="padding:3px 0; flex:1;"><span class="toggle-left"><input id="chk-shadows" type="checkbox" checked /><span>Shadows</span></span></label>
+          <label class="toggle-item" style="padding:3px 0; flex:1;"><span class="toggle-left"><input id="chk-wire" type="checkbox" /><span>Wireframe</span></span></label>
+          <label class="toggle-item" style="padding:3px 0; flex:1;"><span class="toggle-left"><input id="chk-grid" type="checkbox" /><span>Grid</span></span></label>
+        </div>
+      </div>
+
+      <!-- Collections -->
+      <div class="section" id="sec-collections">
+        <div class="sec-title">
+          <span>Collections</span>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-all-on" class="icon-btn" style="width:auto; height:20px; padding:0 6px; font-size:10px;">All</button>
+          </div>
+        </div>
+        <div class="toggle-list" id="coll-list"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Selected Object Inspector -->
+  <div id="inspector">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div id="insp-name">Object</div>
+      <button id="insp-close" class="icon-btn" style="width:22px; height:22px; font-size:11px;">✕</button>
+    </div>
+    <div class="insp-row"><span class="insp-k">Collection</span><span class="insp-v" id="insp-coll">—</span></div>
+    <div class="insp-row"><span class="insp-k">Material</span><span class="insp-v" id="insp-mat">—</span></div>
+    <div class="insp-row"><span class="insp-k">Size (m)</span><span class="insp-v" id="insp-dim">—</span></div>
+    <div class="btn-row" style="margin-top:4px;">
+      <button id="insp-focus" class="action-btn primary">Focus Object</button>
+      <button id="insp-hide" class="action-btn">Hide</button>
+    </div>
+  </div>
+
+  <!-- Bottom Keyboard Hints -->
+  <div id="bottom-bar">
+    <span><kbd>LMB</kbd> Orbit</span>
+    <span><kbd>RMB</kbd> Pan</span>
+    <span><kbd>DblClick</kbd> Focus</span>
+    <span><kbd>Tab</kbd> Walk (WASD)</span>
+    <span><kbd>C</kbd> Cutaway</span>
+    <span><kbd>O</kbd> Open/Close Door</span>
+    <span><kbd>G</kbd> Cycles Renders</span>
+    <span><kbd>H</kbd> Hide UI</span>
+  </div>
+
+  <div id="fps-reticle"></div>
+  <div id="fps-hint">Click anywhere to look around • W A S D move • Q/E up/down • Shift fast • Esc unlock</div>
+
+  <!-- Full HD Cycles Render Gallery Modal -->
+  <div id="gallery-modal">
+    <div class="gal-head">
+      <h3>Full HD Cycles Path-Traced Renders <span class="badge" id="gal-caption"></span></h3>
+      <button id="gal-close" class="icon-btn" style="width:34px; height:34px;">✕</button>
+    </div>
+    <div class="gal-stage">
+      <button id="gal-prev" class="gal-nav">‹</button>
+      <img id="gal-img" alt="Cycles Render" />
+      <button id="gal-next" class="gal-nav">›</button>
+    </div>
+    <div class="gal-thumbs" id="gal-thumbs"></div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+    const container = document.getElementById("canvas-wrap");
+    const loadingEl = document.getElementById("loading");
+    const loadingText = document.getElementById("loading-text");
+    const loadingSub = document.getElementById("loading-sub");
+
+    // Renderer
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.AgXToneMapping ?? THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // Scene & IBL
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f131b);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.55;
+
+    // Camera & Controls
+    const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.04, 250);
+    camera.position.set(-3.6, 1.5, 1.9);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.minDistance = 0.15;
+    controls.maxDistance = 45;
+    controls.maxPolarAngle = Math.PI * 0.96;
+
+    // Floor reference grid (hidden by default)
+    const gridHelper = new THREE.GridHelper(24, 48, 0x3b9eff, 0x263144);
+    gridHelper.position.y = 0.002;
+    gridHelper.visible = false;
+    scene.add(gridHelper);
+
+    // Selection bounding box helper
+    const selBox = new THREE.BoxHelper(new THREE.Object3D(), 0x3b9eff);
+    selBox.visible = false;
+    scene.add(selBox);
+
+    // State
+    let meta = null;
+    let modelRoot = null;
+    let activeCamIdx = 0;
+    let navMode = "orbit"; // 'orbit' | 'walk'
+    let cutawayEnabled = false;
+    let selectedObj = null;
+    let userHiddenObjs = new Set();
+    let hiddenCollections = new Set();
+    let sceneLights = [];
+    let pivotRecords = [];
+    let galleryIdx = 0;
+
+    // Smooth camera transition state
+    let camAnim = null;
+
+    // FPS Walkthrough state
+    const keys = {};
+    let fpsYaw = 0;
+    let fpsPitch = 0;
+    let pointerLocked = false;
+
+    // Helper: match glTF node name back to Blender object name
+    function normalizeName(n) {
+      return (n || "").replace(/\./g, "").toLowerCase();
+    }
+
+    function findObjectMetaKey(node) {
+      if (!meta || !meta.object_meta) return null;
+      let cur = node;
+      while (cur && cur !== modelRoot) {
+        if (meta.object_meta[cur.name]) return cur.name;
+        const stripped = (cur.name || "").replace(/_\d+$/, "");
+        if (meta.object_meta[stripped]) return stripped;
+        cur = cur.parent;
+      }
+      return null;
+    }
+
+    function matchBlenderNameSet(node, nameSet) {
+      let cur = node;
+      while (cur && cur !== modelRoot) {
+        const n = cur.name || "";
+        if (nameSet.has(n) || nameSet.has(normalizeName(n))) return true;
+        const stripped = n.replace(/_\d+$/, "");
+        if (nameSet.has(stripped) || nameSet.has(normalizeName(stripped))) return true;
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    // Build real-time lights from Blender scene metadata
+    function setupLights(m) {
+      const hemi = new THREE.HemisphereLight(0xdce8fa, 0x2a2420, 0.35);
+      scene.add(hemi);
+      sceneLights.push({ light: hemi, baseIntensity: 0.35 });
+
+      // Directional sunlight from Nishita sky direction
+      const sunDir = m.sun?.direction_to_sun || [-0.45, 0.42, 0.78];
+      const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
+      sun.position.set(sunDir[0] * 14, Math.max(sunDir[1] * 14, 5.0), sunDir[2] * 14);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.025;
+      sun.shadow.camera.near = 0.5;
+      sun.shadow.camera.far = 36;
+      const d = 8.5;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      scene.add(sun);
+      sceneLights.push({ light: sun, baseIntensity: 2.2 });
+
+      // Interior lights from .blend (Area / Point / Spot -> clean soft PointLights)
+      const interiorLights = (m.lights || []).filter((l) => l.type !== "SUN");
+      interiorLights.forEach((l, idx) => {
+        const color = new THREE.Color(l.color[0], l.color[1], l.color[2]);
+        // Calibrate Blender watts into balanced Three.js physically-based intensity
+        const intensity = Math.max(2.5, Math.min(18.0, (l.energy || 200) * 0.028));
+        const pl = new THREE.PointLight(color, intensity, 16.0, 1.45);
+        pl.position.set(l.position[0], Math.max(0.2, l.position[1] - 0.08), l.position[2]);
+        if (idx < 3) {
+          pl.castShadow = true;
+          pl.shadow.mapSize.set(1024, 1024);
+          pl.shadow.bias = -0.0006;
+          pl.shadow.normalBias = 0.03;
+        }
+        scene.add(pl);
+        sceneLights.push({ light: pl, baseIntensity: intensity });
+      });
+
+      // Fallback key light if a .blend has no interior lights
+      if (interiorLights.length === 0) {
+        const key = new THREE.PointLight(0xfff6ea, 10.0, 22, 1.3);
+        const c = m.bounds.center;
+        key.position.set(c[0], m.bounds.max[1] + 1.5, c[2]);
+        scene.add(key);
+        sceneLights.push({ light: key, baseIntensity: 10.0 });
+      }
+    }
+
+    // Apply visibility across collections, cutaway mode, and user-hidden objects
+    let cutawayNameSet = new Set();
+    let collNameSets = new Map();
+
+    function applyVisibility() {
+      if (!modelRoot) return;
+      modelRoot.traverse((obj) => {
+        if (!obj.isMesh) return;
+        let vis = true;
+        if (userHiddenObjs.has(obj)) vis = false;
+        if (vis && cutawayEnabled && matchBlenderNameSet(obj, cutawayNameSet)) vis = false;
+        if (vis) {
+          for (const cname of hiddenCollections) {
+            const set = collNameSets.get(cname);
+            if (set && matchBlenderNameSet(obj, set)) {
+              vis = false;
+              break;
+            }
+          }
+        }
+        obj.visible = vis;
+      });
+    }
+
+    function setCutaway(enabled) {
+      cutawayEnabled = enabled;
+      document.getElementById("btn-cutaway").classList.toggle("active", enabled);
+      applyVisibility();
+    }
+
+    // Smoothly animate camera to preset or target
+    function flyTo(posArr, targetArr, fovDeg = null, durationMs = 650) {
+      const startPos = camera.position.clone();
+      const startTarget = controls.target.clone();
+      const endPos = new THREE.Vector3(...posArr);
+      const endTarget = new THREE.Vector3(...targetArr);
+      const startFov = camera.fov;
+      const endFov = fovDeg ?? camera.fov;
+      camAnim = {
+        startTime: performance.now(),
+        duration: durationMs,
+        startPos,
+        endPos,
+        startTarget,
+        endTarget,
+        startFov,
+        endFov,
+      };
+    }
+
+    function selectCameraPreset(idx, instant = false) {
+      if (!meta || !meta.cameras || !meta.cameras[idx]) return;
+      activeCamIdx = idx;
+      const c = meta.cameras[idx];
+      document.querySelectorAll(".cam-btn").forEach((b, i) => b.classList.toggle("active", i === idx));
+
+      if (c.is_cutaway) setCutaway(true);
+      else if (cutawayEnabled && !c.is_cutaway) setCutaway(false);
+
+      if (instant) {
+        camera.position.set(...c.position);
+        controls.target.set(...c.target);
+        camera.fov = c.fov || 48;
+        camera.updateProjectionMatrix();
+        controls.update();
+        syncFpsAnglesFromCamera();
+      } else {
+        flyTo(c.position, c.target, c.fov || 48, 650);
+      }
+    }
+
+    function syncFpsAnglesFromCamera() {
+      const dir = new THREE.Vector3();
+      camera.getWorldDirection(dir);
+      fpsYaw = Math.atan2(-dir.x, -dir.z);
+      fpsPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.98, 0.98));
+    }
+
+    function setNavMode(mode) {
+      navMode = mode;
+      document.getElementById("btn-orbit").classList.toggle("active", mode === "orbit");
+      document.getElementById("btn-walk").classList.toggle("active", mode === "walk");
+      document.getElementById("fps-reticle").style.display = mode === "walk" ? "block" : "none";
+      document.getElementById("fps-hint").style.display = mode === "walk" ? "block" : "none";
+      if (mode === "walk") {
+        controls.enabled = false;
+        syncFpsAnglesFromCamera();
+      } else {
+        if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+        const dir = new THREE.Vector3();
+        camera.getWorldDirection(dir);
+        controls.target.copy(camera.position).addScaledVector(dir, 2.5);
+        controls.enabled = true;
+        controls.update();
+      }
+    }
+
+    // Articulated pivots setup
+    function setupPivots(m) {
+      pivotRecords = [];
+      const sec = document.getElementById("sec-pivots");
+      const wrap = document.getElementById("pivot-controls");
+      wrap.innerHTML = "";
+      if (!m.pivots || m.pivots.length === 0) return;
+
+      m.pivots.forEach((p) => {
+        let node = null;
+        modelRoot.traverse((o) => {
+          if (!node && (o.name === p.node_name || normalizeName(o.name) === normalizeName(p.node_name))) {
+            node = o;
+          }
+        });
+        if (!node) return;
+        const baseRotY = node.rotation.y;
+        const rec = { ...p, node, baseRotY, currentDeg: p.default_deg || 0, targetDeg: p.default_deg || 0 };
+        pivotRecords.push(rec);
+
+        const row = document.createElement("div");
+        row.className = "slider-row";
+        row.innerHTML = `
+          <div class="slider-meta">
+            <span>${p.label}</span>
+            <span class="slider-val" id="pval-${p.node_name}">0°</span>
+          </div>
+          <input type="range" min="${p.min_deg}" max="${p.max_deg}" step="1" value="${rec.currentDeg}" id="psl-${p.node_name}" />
+          <div class="btn-row" style="margin-top:3px;">
+            <button class="action-btn primary" id="popen-${p.node_name}">Open (85°)</button>
+            <button class="action-btn" id="pclose-${p.node_name}">Close (0°)</button>
+          </div>
+        `;
+        wrap.appendChild(row);
+
+        const sl = row.querySelector(`#psl-${CSS.escape(p.node_name)}`);
+        const vl = row.querySelector(`#pval-${CSS.escape(p.node_name)}`);
+        rec.sliderEl = sl;
+        rec.valEl = vl;
+
+        sl.addEventListener("input", () => {
+          const deg = parseFloat(sl.value);
+          rec.currentDeg = deg;
+          rec.targetDeg = deg;
+          applyPivotAngle(rec);
+        });
+        row.querySelector(`#popen-${CSS.escape(p.node_name)}`).addEventListener("click", () => {
+          rec.targetDeg = Math.min(p.max_deg, 85);
+        });
+        row.querySelector(`#pclose-${CSS.escape(p.node_name)}`).addEventListener("click", () => {
+          rec.targetDeg = p.min_deg;
+        });
+      });
+
+      if (pivotRecords.length > 0) sec.style.display = "flex";
+    }
+
+    function applyPivotAngle(rec) {
+      const rad = THREE.MathUtils.degToRad(rec.currentDeg) * (rec.sign ?? 1.0);
+      rec.node.rotation.y = rec.baseRotY + rad;
+      if (rec.sliderEl) rec.sliderEl.value = String(Math.round(rec.currentDeg));
+      if (rec.valEl) rec.valEl.textContent = `${Math.round(rec.currentDeg)}°`;
+    }
+
+    function toggleFirstDoor() {
+      if (pivotRecords.length === 0) return;
+      const rec = pivotRecords[0];
+      rec.targetDeg = rec.targetDeg > 35 ? rec.min_deg : Math.min(rec.max_deg, 85);
+    }
+
+    // Object picking & double-click focus
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downXY = [0, 0];
+
+    function pickAt(clientX, clientY) {
+      if (!modelRoot) return null;
+      pointer.x = (clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObject(modelRoot, true).filter((h) => h.object.visible);
+      return hits.length > 0 ? hits[0] : null;
+    }
+
+    function showInspector(obj) {
+      selectedObj = obj;
+      const insp = document.getElementById("inspector");
+      if (!obj) {
+        insp.classList.remove("visible");
+        selBox.visible = false;
+        return;
+      }
+      const key = findObjectMetaKey(obj);
+      const info = key ? meta.object_meta[key] : null;
+      document.getElementById("insp-name").textContent = key || obj.name || "Mesh";
+      document.getElementById("insp-coll").textContent = info?.collection || "Scene";
+      const matName = Array.isArray(obj.material)
+        ? obj.material.map((m) => m.name).join(", ")
+        : (obj.material?.name || info?.materials?.join(", ") || "—");
+      document.getElementById("insp-mat").textContent = matName;
+      document.getElementById("insp-dim").textContent = info?.dimensions_m
+        ? info.dimensions_m.map((v) => v.toFixed(2)).join(" × ")
+        : "—";
+      selBox.setFromObject(obj);
+      selBox.visible = true;
+      insp.classList.add("visible");
+    }
+
+    renderer.domElement.addEventListener("pointerdown", (e) => {
+      downXY = [e.clientX, e.clientY];
+      if (navMode === "walk" && !pointerLocked) {
+        renderer.domElement.requestPointerLock?.();
+      }
+    });
+
+    renderer.domElement.addEventListener("pointerup", (e) => {
+      if (navMode !== "orbit" || e.button !== 0) return;
+      const dist = Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]);
+      if (dist > 5) return;
+      const hit = pickAt(e.clientX, e.clientY);
+      showInspector(hit ? hit.object : null);
+    });
+
+    renderer.domElement.addEventListener("dblclick", (e) => {
+      if (navMode !== "orbit") return;
+      const hit = pickAt(e.clientX, e.clientY);
+      if (!hit) return;
+      const p = hit.point;
+      const offset = camera.position.clone().sub(controls.target).normalize().multiplyScalar(Math.max(1.4, Math.min(3.2, hit.distance * 0.65)));
+      flyTo([p.x + offset.x, Math.max(0.35, p.y + offset.y), p.z + offset.z], [p.x, p.y, p.z], null, 550);
+    });
+
+    // Pointer lock mouse look for Walk mode
+    document.addEventListener("pointerlockchange", () => {
+      pointerLocked = document.pointerLockElement === renderer.domElement;
+      const hint = document.getElementById("fps-hint");
+      if (navMode === "walk") {
+        hint.textContent = pointerLocked
+          ? "W A S D move • Q/E up/down • Shift fast • O open door • Esc unlock mouse"
+          : "Click anywhere to look around • W A S D move • Q/E up/down • Shift fast • Esc unlock";
+      }
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!pointerLocked || navMode !== "walk") return;
+      const sens = 0.0022;
+      fpsYaw -= e.movementX * sens;
+      fpsPitch = THREE.MathUtils.clamp(fpsPitch - e.movementY * sens, -Math.PI * 0.47, Math.PI * 0.47);
+    });
+
+    // Keyboard shortcuts
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (e.target.tagName === "INPUT") return;
+
+      const galOpen = document.getElementById("gallery-modal").classList.contains("open");
+      if (galOpen) {
+        if (e.code === "Escape" || e.code === "KeyG") toggleGallery(false);
+        else if (e.code === "ArrowLeft") showGalleryImage(galleryIdx - 1);
+        else if (e.code === "ArrowRight") showGalleryImage(galleryIdx + 1);
+        return;
+      }
+
+      if (e.code === "Tab") {
+        e.preventDefault();
+        setNavMode(navMode === "orbit" ? "walk" : "orbit");
+      } else if (e.code === "KeyC") {
+        setCutaway(!cutawayEnabled);
+      } else if (e.code === "KeyO") {
+        toggleFirstDoor();
+      } else if (e.code === "KeyG" && meta?.renders?.length > 0) {
+        toggleGallery(true);
+      } else if (e.code === "KeyH") {
+        document.body.classList.toggle("hud-hidden");
+      } else if (e.key >= "1" && e.key <= "9") {
+        const idx = parseInt(e.key, 10) - 1;
+        if (meta?.cameras && idx < meta.cameras.length) selectCameraPreset(idx);
+      }
+    });
+    window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+    // Gallery modal
+    function toggleGallery(open) {
+      const modal = document.getElementById("gallery-modal");
+      modal.classList.toggle("open", open);
+      if (open && pointerLocked) document.exitPointerLock();
+    }
+
+    function showGalleryImage(idx) {
+      if (!meta?.renders?.length) return;
+      galleryIdx = (idx + meta.renders.length) % meta.renders.length;
+      const r = meta.renders[galleryIdx];
+      document.getElementById("gal-img").src = r.url;
+      document.getElementById("gal-caption").textContent = `${galleryIdx + 1}/${meta.renders.length} — ${r.name}`;
+      document.querySelectorAll(".gal-thumb").forEach((el, i) => el.classList.toggle("active", i === galleryIdx));
+    }
+
+    function setupGallery(m) {
+      const btn = document.getElementById("btn-gallery");
+      const thumbs = document.getElementById("gal-thumbs");
+      thumbs.innerHTML = "";
+      if (!m.renders || m.renders.length === 0) return;
+      btn.style.display = "inline-flex";
+      btn.textContent = `Cycles Renders (${m.renders.length})`;
+      m.renders.forEach((r, i) => {
+        const div = document.createElement("div");
+        div.className = "gal-thumb";
+        div.innerHTML = `<img src="${r.url}" alt="${r.name}" /><span>${r.name}</span>`;
+        div.addEventListener("click", () => showGalleryImage(i));
+        thumbs.appendChild(div);
+      });
+      showGalleryImage(0);
+    }
+
+    // UI Bindings
+    document.getElementById("btn-orbit").addEventListener("click", () => setNavMode("orbit"));
+    document.getElementById("btn-walk").addEventListener("click", () => setNavMode("walk"));
+    document.getElementById("btn-cutaway").addEventListener("click", () => setCutaway(!cutawayEnabled));
+    document.getElementById("btn-gallery").addEventListener("click", () => toggleGallery(true));
+    document.getElementById("gal-close").addEventListener("click", () => toggleGallery(false));
+    document.getElementById("gal-prev").addEventListener("click", () => showGalleryImage(galleryIdx - 1));
+    document.getElementById("gal-next").addEventListener("click", () => showGalleryImage(galleryIdx + 1));
+    document.getElementById("btn-collapse").addEventListener("click", () => document.body.classList.add("panel-collapsed"));
+    document.getElementById("toggle-sidebar-btn").addEventListener("click", () => document.body.classList.remove("panel-collapsed"));
+    document.getElementById("btn-reset-cam").addEventListener("click", () => selectCameraPreset(activeCamIdx));
+    document.getElementById("insp-close").addEventListener("click", () => showInspector(null));
+    document.getElementById("insp-focus").addEventListener("click", () => {
+      if (!selectedObj) return;
+      const box = new THREE.Box3().setFromObject(selectedObj);
+      const center = box.getCenter(new THREE.Vector3());
+      const sz = box.getSize(new THREE.Vector3()).length();
+      const offset = camera.position.clone().sub(center).normalize().multiplyScalar(Math.max(1.2, sz * 1.45));
+      flyTo([center.x + offset.x, Math.max(0.35, center.y + offset.y), center.z + offset.z], [center.x, center.y, center.z]);
+    });
+    document.getElementById("insp-hide").addEventListener("click", () => {
+      if (!selectedObj) return;
+      userHiddenObjs.add(selectedObj);
+      showInspector(null);
+      applyVisibility();
+    });
+
+    document.getElementById("sl-exp").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      renderer.toneMappingExposure = v;
+      document.getElementById("val-exp").textContent = v.toFixed(2);
+    });
+    document.getElementById("sl-ibl").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      scene.environmentIntensity = v;
+      document.getElementById("val-ibl").textContent = v.toFixed(2);
+    });
+    document.getElementById("sl-lights").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      sceneLights.forEach((rec) => { rec.light.intensity = rec.baseIntensity * v; });
+      document.getElementById("val-lights").textContent = v.toFixed(2);
+    });
+    document.getElementById("chk-shadows").addEventListener("change", (e) => {
+      renderer.shadowMap.enabled = e.target.checked;
+      sceneLights.forEach((rec) => { if ("castShadow" in rec.light) rec.light.castShadow = e.target.checked; });
+    });
+    document.getElementById("chk-wire").addEventListener("change", (e) => {
+      if (!modelRoot) return;
+      modelRoot.traverse((o) => {
+        if (o.isMesh && o.material) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          mats.forEach((m) => { m.wireframe = e.target.checked; });
+        }
+      });
+    });
+    document.getElementById("chk-grid").addEventListener("change", (e) => {
+      gridHelper.visible = e.target.checked;
+    });
+    document.getElementById("btn-all-on").addEventListener("click", () => {
+      hiddenCollections.clear();
+      userHiddenObjs.clear();
+      setCutaway(false);
+      document.querySelectorAll("#coll-list input[type=checkbox]").forEach((cb) => { cb.checked = true; });
+      applyVisibility();
+    });
+
+    // Resize
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Main Render Loop
+    let lastT = performance.now();
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+
+      // Smooth camera transition
+      if (camAnim) {
+        const t = Math.min(1, (now - camAnim.startTime) / camAnim.duration);
+        const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, ease);
+        controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, ease);
+        camera.fov = THREE.MathUtils.lerp(camAnim.startFov, camAnim.endFov, ease);
+        camera.updateProjectionMatrix();
+        if (t >= 1) {
+          camAnim = null;
+          syncFpsAnglesFromCamera();
+        }
+      }
+
+      // Smooth articulated door / pivot animations
+      pivotRecords.forEach((rec) => {
+        const diff = rec.targetDeg - rec.currentDeg;
+        if (Math.abs(diff) > 0.08) {
+          rec.currentDeg += diff * Math.min(1, dt * 7.5);
+          applyPivotAngle(rec);
+        }
+      });
+
+      // Controls update
+      if (navMode === "orbit") {
+        controls.update();
+      } else {
+        const euler = new THREE.Euler(fpsPitch, fpsYaw, 0, "YXZ");
+        camera.quaternion.setFromEuler(euler);
+        const speed = (keys["ShiftLeft"] || keys["ShiftRight"] ? 4.8 : 2.1) * dt;
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        if (keys["KeyW"] || keys["ArrowUp"]) camera.position.addScaledVector(fwd, speed);
+        if (keys["KeyS"] || keys["ArrowDown"]) camera.position.addScaledVector(fwd, -speed);
+        if (keys["KeyD"] || keys["ArrowRight"]) camera.position.addScaledVector(right, speed);
+        if (keys["KeyA"] || keys["ArrowLeft"]) camera.position.addScaledVector(right, -speed);
+        if (keys["KeyE"] || keys["Space"]) camera.position.y += speed;
+        if (keys["KeyQ"]) camera.position.y -= speed;
+      }
+
+      if (selBox.visible && selectedObj) selBox.update();
+      renderer.render(scene, camera);
+    }
+
+    // Bootstrap
+    async function init() {
+      try {
+        const res = await fetch("/api/meta");
+        meta = await res.json();
+
+        document.getElementById("scene-title").textContent = meta.blend_name;
+        document.getElementById("scene-stats").textContent =
+          `${meta.glb_size_mb} MB GLB • ${meta.cameras.length} cameras • AgX PBR`;
+        loadingSub.textContent = `Loading ${meta.blend_name} (${meta.glb_size_mb} MB)...`;
+
+        // Build lookup sets
+        cutawayNameSet = new Set();
+        (meta.cutaway_objects || []).forEach((n) => {
+          cutawayNameSet.add(n);
+          cutawayNameSet.add(normalizeName(n));
+        });
+
+        // Populate Cameras UI
+        const camGrid = document.getElementById("cam-grid");
+        document.getElementById("cam-count").textContent = String(meta.cameras.length);
+        meta.cameras.forEach((c, idx) => {
+          const b = document.createElement("button");
+          b.className = "cam-btn";
+          b.textContent = c.label;
+          b.title = `${c.label} (Key ${idx + 1})`;
+          b.addEventListener("click", () => selectCameraPreset(idx));
+          camGrid.appendChild(b);
+        });
+
+        // Populate Collections UI
+        const collList = document.getElementById("coll-list");
+        Object.entries(meta.collections || {}).forEach(([cname, objs]) => {
+          const set = new Set();
+          objs.forEach((n) => { set.add(n); set.add(normalizeName(n)); });
+          collNameSets.set(cname, set);
+
+          const lbl = document.createElement("label");
+          lbl.className = "toggle-item";
+          lbl.innerHTML = `
+            <span class="toggle-left">
+              <input type="checkbox" checked />
+              <span title="${cname}">${cname.split("/").pop()}</span>
+            </span>
+            <span class="badge">${objs.length}</span>
+          `;
+          lbl.querySelector("input").addEventListener("change", (e) => {
+            if (e.target.checked) hiddenCollections.delete(cname);
+            else hiddenCollections.add(cname);
+            applyVisibility();
+          });
+          collList.appendChild(lbl);
+        });
+
+        setupLights(meta);
+        setupGallery(meta);
+
+        // Load GLB
+        const loader = new GLTFLoader();
+        loader.load(
+          meta.glb_url,
+          (gltf) => {
+            modelRoot = gltf.scene;
+            let triCount = 0;
+            modelRoot.traverse((obj) => {
+              if (!obj.isMesh) return;
+              if (obj.geometry?.index) triCount += obj.geometry.index.count / 3;
+              else if (obj.geometry?.attributes?.position) triCount += obj.geometry.attributes.position.count / 3;
+
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              const isTransparent = mats.some((m) => m && (m.transparent || m.opacity < 0.95));
+              obj.castShadow = !isTransparent;
+              obj.receiveShadow = true;
+              mats.forEach((m) => {
+                if (!m) return;
+                if (isTransparent) {
+                  m.depthWrite = false;
+                  m.side = THREE.DoubleSide;
+                }
+                if (m.map) m.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+              });
+            });
+            scene.add(modelRoot);
+
+            document.getElementById("scene-stats").textContent =
+              `${Math.round(triCount / 1000)}k tris • ${meta.glb_size_mb} MB • AgX PBR`;
+
+            setupPivots(meta);
+
+            // Start at active Blender camera (or fallback to scene bounds overview)
+            const activeIdx = Math.max(0, meta.cameras.findIndex((c) => c.is_active));
+            if (meta.cameras.length > 0) {
+              selectCameraPreset(activeIdx, true);
+            } else {
+              const c = meta.bounds.center;
+              const s = Math.max(...meta.bounds.size, 3.0);
+              camera.position.set(c[0] - s * 0.8, c[1] + s * 0.55, c[2] + s * 0.8);
+              controls.target.set(...c);
+              controls.update();
+            }
+
+            loadingEl.classList.add("hidden");
+            requestAnimationFrame(animate);
+          },
+          (xhr) => {
+            if (xhr.total) {
+              const pct = Math.round((xhr.loaded / xhr.total) * 100);
+              loadingSub.textContent = `Downloading GLB... ${pct}%`;
+            }
+          },
+          (err) => {
+            loadingText.textContent = "Failed to load 3D scene";
+            loadingSub.textContent = String(err);
+            console.error(err);
+          }
+        );
+      } catch (err) {
+        loadingText.textContent = "Failed to initialize visualizer";
+        loadingSub.textContent = String(err);
+        console.error(err);
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>

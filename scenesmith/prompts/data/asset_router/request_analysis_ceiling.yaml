@@ -21,7 +21,7 @@ prompt: |
   1. Composite ceiling items: split into individual items
   2. Single ceiling item: return as single item
   3. Non-ceiling items: reject with error message
-  4. Select appropriate strategy chain for each item (see strategies below)
+  4. Select one strategy for each item (see strategies below)
   5. PRESERVE original description/style EXACTLY - do NOT add extra attributes
   </task>
 
@@ -33,8 +33,11 @@ prompt: |
   </style_preservation>
 
   <strategies>
+  Use ["articulated"] alone for an object with moving parts, including themed
+  designs. Preserve the requested motion and appearance in the description.
+  Use ["generated"] for a rigid object.
   Choose strategy based on ceiling item type:
-  - ["articulated", "generated"]: Ceiling fixtures with moving/adjustable parts.
+  - ["articulated"]: Ceiling fixtures with moving/adjustable parts.
     Examples: ceiling fan (rotating blades), track lighting (adjustable heads),
     adjustable pendant light, recessed light with adjustable trim.
   - ["generated"]: Static ceiling fixtures without moving parts.
@@ -50,7 +53,7 @@ prompt: |
         "short_name": "string (lowercase_with_underscores)",
         "dimensions": [width, depth, height],
         "object_type": "CEILING_MOUNTED",
-        "strategies": ["articulated", "generated"] | ["generated"]
+        "strategies": ["articulated"] | ["generated"]
       }
     ],
     "original_description": "string|null (set if split)",
@@ -93,7 +96,7 @@ prompt: |
       "short_name": "ceiling_fan",
       "dimensions": [1.2, 1.2, 0.4],
       "object_type": "CEILING_MOUNTED",
-      "strategies": ["articulated", "generated"]
+      "strategies": ["articulated"]
     }],
     "original_description": null
   }

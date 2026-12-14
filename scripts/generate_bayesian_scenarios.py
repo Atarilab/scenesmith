@@ -10,8 +10,6 @@ stability, renders Cycles OptiX photoreal views, and emits ``bayesian_task.json`
 Example usage:
     python scripts/generate_bayesian_scenarios.py \\
         --output-dir outputs/bayesian_scenarios \\
-        --articraft-provider claude-code \\
-        --articraft-model claude-opus-5-5 \\
         --photoreal-samples 64
 """
 
@@ -61,14 +59,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--articraft-provider",
         type=str,
-        default="claude-code",
-        help="Articraft LLM provider (e.g. claude-code, anthropic, gemini, codex)",
+        default=None,
+        help="Override the provider configured in Articraft",
     )
     parser.add_argument(
         "--articraft-model",
         type=str,
-        default="claude-opus-5-5",
-        help="Articraft model name (default: claude-opus-5-5)",
+        default=None,
+        help="Override the model configured in Articraft",
     )
     parser.add_argument(
         "--articraft-effort",
@@ -88,11 +86,6 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="data/articraft_cache",
         help="Persistent cache directory for compiled Articraft canonical SDFs",
-    )
-    parser.add_argument(
-        "--fast-sdk-only",
-        action="store_true",
-        help="Compile Articraft build123d SDK templates directly without LLM calls (for fast CI/testing)",
     )
     parser.add_argument(
         "--num-latent-worlds",
@@ -155,7 +148,6 @@ def main() -> int:
         output_root=args.output_dir,
         scenario_ids=args.scenarios,
         articraft_cfg=articraft_cfg,
-        fast_sdk_only=args.fast_sdk_only,
         num_latent_worlds=args.num_latent_worlds,
         include_g1_preview=not args.no_g1_preview,
         render_photoreal=not args.no_render,

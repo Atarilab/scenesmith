@@ -94,7 +94,9 @@ class ArticulatedPreprocessedData:
         """
         return self._embedding_idx_lookup.get(object_id)
 
-    def filter_by_object_type(self, object_type: str) -> list[int]:
+    def filter_by_object_type(
+        self, object_type: str, sources: list[str] | None = None
+    ) -> list[int]:
         """Filter embedding indices by object type.
 
         Filtering logic:
@@ -105,12 +107,15 @@ class ArticulatedPreprocessedData:
 
         Args:
             object_type: Object type string (FURNITURE, MANIPULAND, etc.).
+            sources: Optional list of allowed dataset names.
 
         Returns:
             List of embedding indices matching the filter.
         """
         matching_indices = []
         for object_id, metadata in self.metadata_by_id.items():
+            if sources is not None and metadata.source not in sources:
+                continue
             matches = False
 
             if object_type == "FURNITURE":
@@ -295,22 +300,21 @@ def load_preprocessed_data_multi_source(
     combined_embeddings_list: list[np.ndarray] = []
     combined_embedding_index: list[str] = []
     for data in source_data:
-        # Check for duplicate object_ids.
-        for obj_id in data.metadata_by_id:
-            if obj_id in combined_metadata:
-                raise ValueError(
-                    f"Duplicate object_id '{obj_id}' found: exists in source "
-                    f"'{combined_metadata[obj_id].source}' and "
-                    f"'{data.metadata_by_id[obj_id].source}'. "
-                    f"Object IDs must be unique across all sources."
-                )
-
-        # Merge metadata.
-        combined_metadata.update(data.metadata_by_id)
-
-        # Track embeddings and indices.
+        # Dataset IDs can overlap. Keep the public object_id in metadata and
+        # qualify only the keys used to look up rows in the combined index.
+        if not data.metadata_by_id:
+            continue
+        source = next(iter(data.metadata_by_id.values())).source
+        combined_metadata.update(
+            {f"{source}:{key}": value for key, value in data.metadata_by_id.items()}
+        )
         combined_embeddings_list.append(data.clip_embeddings)
-        combined_embedding_index.extend(data.embedding_index)
+        combined_embedding_index.extend(
+            f"{source}:{key}" for key in data.embedding_index
+        )
+
+    if not combined_embeddings_list:
+        return None
 
     # Concatenate embeddings.
     combined_embeddings = np.concatenate(combined_embeddings_list, axis=0)

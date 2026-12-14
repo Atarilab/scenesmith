@@ -29,6 +29,9 @@ num_workers: 1
 # Set stop_stage to stop after a specific stage (saves state for later resumption)
 # Set resume_from_path to branch from a previous experiment's output
 pipeline:
+  # Optional single-pass furnishing. Use auto to plan from the scene prompt
+  # or a saved inventory.json path to reuse a plan on the same layout.
+  inventory: null
   start_stage: "floor_plan"  # Options: "floor_plan", "furniture", "wall_mounted", "manipuland"
   stop_stage: "manipuland"  # Options: "floor_plan", "furniture", "wall_mounted", "manipuland"
   # Path to source experiment dir (e.g., "outputs/2025-12-21/10-30-45")
@@ -114,7 +117,7 @@ projection:
 
 # Unified MuJoCo + Isaac Lab USD simulator export & live physics validation gate.
 sim_export:
-  enabled: false              # Enable in robot_planning_generation preset or CLI.
+  enabled: true               # Export and validate every completed scene.
   mujoco_python: null         # Optional explicit path to .mujoco_venv/bin/python.
   include_floor_plan: true
   weld_furniture: true        # Static furniture for robot navigation/manipulation stability.

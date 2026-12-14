@@ -267,6 +267,7 @@ class ArticulatedRetrievalApp(flask.Flask):
             object_type=request.object_type,
             desired_dimensions=desired_dimensions,
             top_k=request.num_candidates,
+            sources=request.sources,
         )
 
         if not candidates:
@@ -289,7 +290,7 @@ class ArticulatedRetrievalApp(flask.Flask):
 
                 # Replace slashes in object_id to avoid creating subdirectories.
                 safe_object_id = candidate.object_id.replace("/", "_")
-                mesh_filename = f"{safe_object_id}.glb"
+                mesh_filename = f"{candidate.source}_{safe_object_id}.glb"
                 mesh_path = output_dir / mesh_filename
                 combined_mesh.export(str(mesh_path))
 

@@ -9,6 +9,9 @@ from omegaconf import DictConfig
 
 console_logger = logging.getLogger(__name__)
 
+RETRIEVAL_SOURCES = ("artvip", "partnet_mobility")
+INDEX_FILES = ("clip_embeddings.npy", "embedding_index.yaml", "metadata_index.yaml")
+
 
 @dataclass
 class ArticulatedSourceConfig:
@@ -31,19 +34,16 @@ class ArticulatedSourceConfig:
         self.data_path = Path(self.data_path)
         self.embeddings_path = Path(self.embeddings_path)
 
-        if self.enabled:
-            if not self.data_path.exists():
-                console_logger.error(
-                    f"Articulated source '{self.name}' data path does not exist: "
-                    f"{self.data_path}. Source will be skipped."
-                )
-                self.enabled = False
-            elif not self.embeddings_path.exists():
-                console_logger.error(
-                    f"Articulated source '{self.name}' embeddings path does not exist: "
-                    f"{self.embeddings_path}. Source will be skipped."
-                )
-                self.enabled = False
+        if self.enabled and not (
+            self.data_path.is_dir()
+            and all((self.embeddings_path / name).is_file() for name in INDEX_FILES)
+        ):
+            console_logger.info(
+                "Skipping %s, missing SDF directory or retrieval index in %s",
+                self.name,
+                self.embeddings_path,
+            )
+            self.enabled = False
 
     @classmethod
     def from_config(cls, name: str, cfg: DictConfig) -> "ArticulatedSourceConfig":
@@ -108,9 +108,9 @@ class ArticulatedConfig:
             ArticulatedConfig instance.
         """
         sources = {}
-        for source_name in cfg.sources:
-            source_cfg = getattr(cfg.sources, source_name)
-            sources[source_name] = ArticulatedSourceConfig.from_config(
-                name=source_name, cfg=source_cfg
-            )
-        return cls(sources=sources, use_top_k=cfg.use_top_k)
+        # Articraft runs in the requesting agent and has no CLIP index.
+        for name in RETRIEVAL_SOURCES:
+            source = cfg.sources.get(name)
+            if source and source.get("enabled", False):
+                sources[name] = ArticulatedSourceConfig.from_config(name, source)
+        return cls(sources=sources, use_top_k=cfg.get("use_top_k", 5))

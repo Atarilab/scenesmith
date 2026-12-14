@@ -10,7 +10,7 @@ session_memory:
   # Summarize older turns via LLM (if false, just strip images).
   enable_summarization: true
   # Model for summarization ("agent" uses cfg.openai.model).
-  summarization_model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
+  summarization_model: "${oc.select:openai.scene_model,gpt-6.3-astra}"
   # Thinking effort for summarization ("none", "low", "medium", "high").
   summarization_thinking: "low"
   # Intra-turn observation stripping: strip images from older observe_scene outputs
@@ -123,21 +123,29 @@ asset_manager:
     enable_self_collision_filtering: true
     use_top_k: 5
     sources:
-      partnet_mobility:
-        enabled: false
-        data_path: "data/partnet_mobility_sdf"
-        embeddings_path: "data/partnet_mobility_sdf/embeddings"
+      articraft:
+        enabled: ${oc.select:articulated_sources.articraft,true}
+        articraft_dir: null  # SCENESMITH_ARTICRAFT_DIR or local checkout
+        provider: null  # Use Articraft's configured provider and model
+        model: null
+        effort: "high"
+        cache_dir: "data/articraft_cache"
+        use_textures: false
       artvip:
-        enabled: true
+        enabled: ${oc.select:articulated_sources.artvip,true}
         data_path: "data/artvip_sdf"
         embeddings_path: "data/artvip_sdf/embeddings"
+      partnet_mobility:
+        enabled: ${oc.select:articulated_sources.partnet_mobility,true}
+        data_path: "data/partnet_mobility_sdf"
+        embeddings_path: "data/partnet_mobility_sdf/embeddings"
 
   image_generation:
     backend: "${oc.select:image_generation_backend,codex}"
     codex:
-      model: "${oc.select:openai.image_model,gpt-6.2-astra}"
+      model: "${oc.select:openai.image_model,gpt-6.3-astra}"
     openai:
-      responses_model: "${oc.select:openai.image_model,gpt-6.2-astra}"
+      responses_model: "${oc.select:openai.image_model,gpt-6.3-astra}"
       quality: "low"
     gemini:
       aspect_ratio: "1:1"
@@ -155,7 +163,8 @@ asset_manager:
 # Collision geometry configuration.
 collision_geometry:
   # Decomposition method: "coacd" or "vhacd"
-  method: "vhacd"
+  method: "coacd"
+  physx_max_vertices_per_hull: 64
 
   server_port_range: [7100, 7350]
 
@@ -205,7 +214,7 @@ early_finish_min_score: 7
 
 # OpenAI model and reasoning configuration.
 openai:
-  model: "${oc.select:openai.scene_model,gpt-6.2-sol}"
+  model: "${oc.select:openai.scene_model,gpt-6.3-astra}"
   service_tier: ${openai.service_tier}
   vision_detail: "high"
   reasoning_effort:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import trimesh
@@ -17,7 +19,9 @@ from pydrake.multibody.plant import MultibodyPlant
 
 from scenesmith.agent_utils.articraft_bridge import (
     ArticraftConfig,
+    _mounted_stage,
     compile_articraft_script,
+    generate_articraft_asset,
     mutate_sdf_latent_parameters,
     resolve_articraft_dir,
     write_box_pointcloud,
@@ -38,6 +42,73 @@ from scenesmith.robot_planning.bayesian_task import (
 
 
 class TestArticraftBridgeAndBayesian(unittest.TestCase):
+    def test_only_a_fixed_world_anchor_is_transferred_to_the_mount(self):
+        from pxr import Usd, UsdPhysics
+
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "assembly.usda"
+            target = Path(td) / "mounted.usdc"
+            stage = Usd.Stage.CreateNew(str(source))
+            stage.DefinePrim("/base", "Xform")
+            stage.DefinePrim("/link", "Xform")
+            anchor = UsdPhysics.FixedJoint.Define(stage, "/anchor")
+            anchor.CreateBody1Rel().SetTargets(["/base"])
+            pivot = UsdPhysics.RevoluteJoint.Define(stage, "/pivot")
+            pivot.CreateBody0Rel().SetTargets(["/base"])
+            pivot.CreateBody1Rel().SetTargets(["/link"])
+            stage.GetRootLayer().Save()
+            self.assertEqual(_mounted_stage(source, target), "base")
+            mounted = Usd.Stage.Open(str(target))
+            self.assertFalse(mounted.GetPrimAtPath("/anchor"))
+            self.assertTrue(mounted.GetPrimAtPath("/pivot").IsA(UsdPhysics.RevoluteJoint))
+            self.assertTrue(stage.GetPrimAtPath("/anchor").IsActive())
+            pivot.GetBody0Rel().ClearTargets(True)
+            stage.GetRootLayer().Save()
+            with self.assertRaisesRegex(ValueError, "Unsupported world joint"):
+                _mounted_stage(source, target)
+
+    def test_articraft_inline_mesh_import_and_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = ArticraftConfig(articraft_dir=root, cache_dir=root / "cache")
+            python = root / ".venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+
+            def replay(cmd, **kwargs):
+                self.assertNotIn("--mjcf", cmd)
+                self.assertNotIn("--provider", cmd)
+                self.assertNotIn("--model", cmd)
+                self.assertIn("0.75", cmd[-1])
+                run = Path(cmd[cmd.index("--output-dir") + 1]) / "sample"
+                output = run / "result/mjcf"
+                output.mkdir(parents=True)
+                (output / "model.xml").write_text(
+                    '<mujoco><asset><mesh name="part" '
+                    'vertex="0 0 0  1 0 0  0 1 0  0 0 1" '
+                    'face="0 2 1  0 1 3  1 2 3  0 3 2"/></asset>'
+                    '<worldbody><body name="base"><geom mesh="part"/>'
+                    '<body name="stage" pos="0 0 1"><geom mesh="part"/>'
+                    '<joint name="lift" type="slide" axis="0 0 1" range="0 0.3"/>'
+                    '</body></body></worldbody></mujoco>'
+                )
+                return subprocess.CompletedProcess(cmd, 0, f"run: {run}", "")
+
+            with patch("scenesmith.agent_utils.articraft_bridge.subprocess") as cli:
+                cli.run.side_effect = replay
+                for cached in (False, True):
+                    asset = generate_articraft_asset(
+                        "lifting stage", "stage", (1, 0.75, 2), config=cfg
+                    )
+                    self.assertEqual(asset.from_cache, cached)
+                    self.assertEqual(asset.joints[0]["type"], "prismatic")
+                    self.assertEqual(asset.joints[0]["range"], [0.0, 0.3])
+                    self.assertTrue(asset.combined_gltf_path.is_file())
+                    physics = json.loads((asset.sdf_dir / "physics_metadata.json").read_text())
+                    self.assertEqual(physics["collision_method"], "coacd")
+                    self.assertEqual(physics["num_collision_pieces"], 2)
+                cli.run.assert_called_once()
+
     def test_write_box_pointcloud_z_up_bounds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out_npy = Path(td) / "box_pc.npy"

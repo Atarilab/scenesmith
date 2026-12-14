@@ -9,8 +9,6 @@ import logging
 from pathlib import Path
 
 import numpy as np
-import open_clip
-import torch
 
 from PIL import Image
 
@@ -33,6 +31,9 @@ def _get_clip_model(device: str | None = None):
     Returns:
         Tuple of (model, tokenizer, preprocess, device_str).
     """
+    import open_clip
+    import torch
+
     global _cached_model, _cached_tokenizer, _cached_preprocess, _device
 
     # Determine target device.
@@ -73,6 +74,8 @@ def get_text_embedding(text: str, device: str | None = None) -> np.ndarray:
     Returns:
         Text embedding as NumPy array (1024 dimensions), normalized.
     """
+    import torch
+
     model, tokenizer, _, device = _get_clip_model(device=device)
 
     # Tokenize and encode text.
@@ -99,6 +102,8 @@ def get_single_image_embedding(
     Returns:
         Image embedding as NumPy array (1024 dimensions), normalized.
     """
+    import torch
+
     model, _, preprocess, device = _get_clip_model(device=device)
 
     image = Image.open(image_path).convert("RGB")
@@ -132,6 +137,8 @@ def get_multiview_image_embedding(
     """
     if not image_paths:
         raise ValueError("image_paths cannot be empty")
+
+    import torch
 
     model, _, preprocess, device = _get_clip_model(device=device)
 

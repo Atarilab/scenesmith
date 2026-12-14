@@ -9,13 +9,14 @@ handle all CUDA initialization to enable proper GPU isolation.
 """
 
 import logging
-import threading
 import time
 
 from pathlib import Path
 from threading import Thread
 
 import requests
+
+from werkzeug.serving import make_server
 
 from scenesmith.utils.network_utils import is_port_available
 
@@ -30,9 +31,8 @@ class GeometryGenerationServer:
     The server automatically detects all available GPUs and spawns one worker
     process per GPU. Use CUDA_VISIBLE_DEVICES to control which GPUs are used.
 
-    This class is designed for programmatic usage within experiments or
-    applications. For standalone usage (e.g., testing, debugging, or
-    microservice deployment), use the standalone_server.py script instead.
+    Experiments own the server lifetime. The context manager also starts and
+    stops the worker pool and the HTTP listener for standalone use.
 
     Example (Hunyuan3D):
         >>> server = GeometryGenerationServer(
@@ -124,9 +124,9 @@ class GeometryGenerationServer:
         self._sam3d_config = sam3d_config
         self._log_file = log_file
         self._app: GeometryGenerationApp | None = None
+        self._http_server = None
         self._server_thread: Thread | None = None
         self._running = False
-        self._shutdown_event = threading.Event()
 
         console_logger.debug(
             f"Initialized GeometryGenerationServer(host={host}, port={port}, "
@@ -166,10 +166,13 @@ class GeometryGenerationServer:
             # This spawns GPU workers and preloads pipelines if enabled.
             self._app.start_processing()
 
-            # Start Flask server in a separate thread.
+            # Keep the actual server handle for shutdown. Recent Werkzeug
+            # versions no longer inject a shutdown callback into Flask requests.
+            self._http_server = make_server(
+                self._host, self._port, self._app, threaded=True
+            )
             self._server_thread = Thread(
-                target=self._run_server,
-                daemon=False,  # Not daemon so we can shut down cleanly.
+                target=self._http_server.serve_forever, daemon=True
             )
             self._server_thread.start()
 
@@ -184,7 +187,9 @@ class GeometryGenerationServer:
                 f"Health check URL: http://{self._host}:{self._port}/health"
             )
 
-        except Exception as e:
+        except (Exception, SystemExit) as e:
+            if self._app:
+                self._app.stop_processing()
             self._cleanup()
             console_logger.error(f"Failed to start server: {e}")
             raise
@@ -197,32 +202,9 @@ class GeometryGenerationServer:
 
         console_logger.info("Stopping geometry generation server...")
 
-        # Signal shutdown.
-        self._shutdown_event.set()
-
         # Stop the worker pool and coordinator thread.
         if self._app:
             self._app.stop_processing()
-
-        # Trigger Flask server shutdown via shutdown endpoint.
-        try:
-            response = requests.post(
-                f"http://{self._host}:{self._port}/shutdown", timeout=2
-            )
-            if response.status_code == 200:
-                console_logger.debug("Shutdown endpoint called successfully")
-            else:
-                console_logger.warning(
-                    f"Shutdown endpoint returned status {response.status_code}"
-                )
-        except requests.exceptions.RequestException as e:
-            console_logger.warning(f"Failed to call shutdown endpoint: {e}")
-
-        # Wait for server thread to complete.
-        if self._server_thread and self._server_thread.is_alive():
-            self._server_thread.join(timeout=5)
-            if self._server_thread.is_alive():
-                console_logger.warning("Server thread did not stop gracefully")
 
         self._cleanup()
         console_logger.info("Geometry generation server stopped")
@@ -259,20 +241,6 @@ class GeometryGenerationServer:
         """Get the server port number."""
         return self._port
 
-    def _run_server(self) -> None:
-        """Run the Flask server in a separate thread."""
-        try:
-            self._app.run(
-                host=self._host,
-                port=self._port,
-                debug=False,
-                threaded=True,
-                use_reloader=False,  # Important: avoid reloader in thread.
-            )
-        except Exception as e:
-            console_logger.error(f"Server thread failed: {e}")
-            self._shutdown_event.set()
-
     def _wait_until_ready(self, timeout: float = 30) -> None:
         """Wait for server to be ready to accept requests.
 
@@ -299,10 +267,15 @@ class GeometryGenerationServer:
 
     def _cleanup(self) -> None:
         """Clean up server resources."""
+        if self._http_server is not None:
+            if self._server_thread and self._server_thread.is_alive():
+                self._http_server.shutdown()
+                self._server_thread.join(timeout=5)
+            self._http_server.server_close()
+            self._http_server = None
         self._running = False
         self._app = None
         self._server_thread = None
-        self._shutdown_event.clear()
 
     def __enter__(self):
         """Context manager entry."""

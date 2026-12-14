@@ -29,6 +29,7 @@ import yaml
 from PIL import Image
 from pydrake.all import Quaternion, RigidTransform, RotationMatrix
 
+from scenesmith.agent_utils.coacd_sdf import prepare_collisions
 from scenesmith.agent_utils.drake_utils import create_plant_from_dmd
 from scenesmith.agent_utils.house import HouseScene
 from scenesmith.agent_utils.materials import (
@@ -36,6 +37,14 @@ from scenesmith.agent_utils.materials import (
     infer_material_from_name,
 )
 from scenesmith.agent_utils.room import ObjectType, SceneObject, UniqueID
+from scenesmith.sim_export.collision_audit import audit_collisions
+from scenesmith.sim_export.geom_groups import (
+    COACD,
+    GROUND_GRID,
+    PRIMITIVE,
+    VISUAL,
+    hull_color,
+)
 from scenesmith.utils.sdf_utils import parse_scale
 
 console_logger = logging.getLogger(__name__)
@@ -467,6 +476,7 @@ def create_mujoco_spec_with_environment(
     grid_material.reflectance = 0.0
 
     ground = spec.worldbody.add_geom(name="ground_plane")
+    ground.group = GROUND_GRID
     ground.type = mujoco.mjtGeom.mjGEOM_PLANE
     ground.size = [0, 0, 0.05]
     ground.pos = [0, 0, -0.001]
@@ -881,7 +891,7 @@ def add_geom_from_sdf(
     if is_collision:
         geom.contype = 1
         geom.conaffinity = 1
-        geom.group = 3
+        geom.group = PRIMITIVE
         geom.condim = 4
         geom.margin = 0.0
         geom.gap = 0.0
@@ -889,7 +899,7 @@ def add_geom_from_sdf(
     else:
         geom.contype = 0
         geom.conaffinity = 0
-        geom.group = 0
+        geom.group = VISUAL
 
     box_elem = geometry_elem.find("box")
     if box_elem is not None:
@@ -1050,7 +1060,9 @@ def add_geom_from_sdf(
                         scale=mesh_scale,
                     )
                     dest_path = meshes_dir / dest_filename
-                    if not dest_path.exists():
+                    if mesh_path.parent == meshes_dir.resolve() and mesh_scale == [1, 1, 1]:
+                        dest_filename = mesh_path.name
+                    elif is_collision or not dest_path.exists():
                         if mesh_scale != [1.0, 1.0, 1.0]:
                             existing_mesh.export(dest_path)
                         else:
@@ -1064,6 +1076,9 @@ def add_geom_from_sdf(
 
             geom.type = mujoco.mjtGeom.mjGEOM_MESH
             geom.meshname = mesh_name
+            if is_collision:
+                geom.group = COACD
+                geom.rgba = hull_color(geom_name)
             if not is_collision:
                 if texture_name:
                     geom.material = texture_name
@@ -1098,6 +1113,7 @@ def process_sdf_model(
         console_logger.warning(f"No model element in SDF: {sdf_path}")
         return [], [], "wood"
 
+    prepare_collisions(sdf_path, model=model_elem, export_dir=meshes_dir)
     static_elem = model_elem.find("static")
     sdf_is_static = static_elem is not None and static_elem.text.lower() == "true"
 
@@ -1293,6 +1309,7 @@ def compile_and_write_mjcf(
         xml_string,
     )
     output_path.write_text(xml_string, encoding="utf-8")
+    audit_collisions(output_path)
     return output_path
 
 

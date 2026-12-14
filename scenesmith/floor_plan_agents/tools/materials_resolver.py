@@ -128,6 +128,15 @@ class MaterialsResolver:
             # Local materials use folder name as ID.
             return Material.from_path(self._available_materials[material_id])
 
+        # A local AmbientCG download can be used by exact ID without a CLIP
+        # index. Its directory omits the resolution suffix of the texture files.
+        if self.config.materials_dir is None and Path(material_id).name == material_id:
+            folder = (
+                DEFAULT_MATERIALS_DIR.parent / "data" / "materials" / material_id.split("_")[0]
+            )
+            if (folder / f"{material_id}_Color.jpg").is_file():
+                return Material(path=folder, material_id=material_id)
+
         console_logger.warning(f"Material not found: {material_id}")
         return None
 

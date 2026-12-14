@@ -26,8 +26,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from scenesmith.agent_utils.articraft_bridge import ArticraftConfig, ArticraftSdfResult
 from scenesmith.photoreal_blender.config import PhotorealBlenderConfig
 from scenesmith.photoreal_blender.scene_assembler import (
@@ -395,7 +393,6 @@ def _joint_names(res: ArticraftSdfResult) -> list[str]:
 def _build_scenario_01(
     scenario_root: Path,
     articraft_cfg: ArticraftConfig,
-    fast_sdk_only: bool,
 ) -> tuple[Path, BayesianScenarioTask, tuple[float, float, float], str]:
     room_id = "utility_corridor"
     base_dir = scenario_root / "_base"
@@ -403,13 +400,13 @@ def _build_scenario_01(
 
     # Acquire 3 Articraft articulated hero assets.
     sw_panel = acquire_articraft_hero_asset(
-        "wall_switch_panel_3gang", assets_dir / "wall_switch_panel_3gang", articraft_cfg, fast_sdk_only
+        "wall_switch_panel_3gang", assets_dir / "wall_switch_panel_3gang", articraft_cfg
     )
     door_res = acquire_articraft_hero_asset(
-        "hinged_access_door", assets_dir / "hinged_access_door", articraft_cfg, fast_sdk_only
+        "hinged_access_door", assets_dir / "hinged_access_door", articraft_cfg
     )
     cab_res = acquire_articraft_hero_asset(
-        "wall_utility_cabinet", assets_dir / "wall_utility_cabinet", articraft_cfg, fast_sdk_only
+        "wall_utility_cabinet", assets_dir / "wall_utility_cabinet", articraft_cfg
     )
 
     # Precision compound-box props.
@@ -740,14 +737,13 @@ def _build_scenario_01(
 def _build_scenario_02(
     scenario_root: Path,
     articraft_cfg: ArticraftConfig,
-    fast_sdk_only: bool,
 ) -> tuple[Path, BayesianScenarioTask, tuple[float, float, float], str]:
     room_id = "high_shelf_pantry"
     base_dir = scenario_root / "_base"
     assets_dir = base_dir / "generated_assets"
 
     ladder_res = acquire_articraft_hero_asset(
-        "folding_step_ladder", assets_dir / "folding_step_ladder", articraft_cfg, fast_sdk_only
+        "folding_step_ladder", assets_dir / "folding_step_ladder", articraft_cfg
     )
 
     # Tall 3-tier industrial rack (top shelf at z=1.95 m -> requires climbing!).
@@ -1047,20 +1043,19 @@ def _build_scenario_02(
 def _build_scenario_03(
     scenario_root: Path,
     articraft_cfg: ArticraftConfig,
-    fast_sdk_only: bool,
 ) -> tuple[Path, BayesianScenarioTask, tuple[float, float, float], str]:
     room_id = "workshop_search"
     base_dir = scenario_root / "_base"
     assets_dir = base_dir / "generated_assets"
 
     chest_res = acquire_articraft_hero_asset(
-        "tool_chest_3drawer", assets_dir / "tool_chest_3drawer", articraft_cfg, fast_sdk_only
+        "tool_chest_3drawer", assets_dir / "tool_chest_3drawer", articraft_cfg
     )
     cab_res = acquire_articraft_hero_asset(
-        "double_door_cabinet", assets_dir / "double_door_cabinet", articraft_cfg, fast_sdk_only
+        "double_door_cabinet", assets_dir / "double_door_cabinet", articraft_cfg
     )
     bin_res = acquire_articraft_hero_asset(
-        "hinged_lid_bin", assets_dir / "hinged_lid_bin", articraft_cfg, fast_sdk_only
+        "hinged_lid_bin", assets_dir / "hinged_lid_bin", articraft_cfg
     )
 
     workbench = build_compound_box_sdf(
@@ -1387,17 +1382,16 @@ def _build_scenario_03(
 def _build_scenario_04(
     scenario_root: Path,
     articraft_cfg: ArticraftConfig,
-    fast_sdk_only: bool,
 ) -> tuple[Path, BayesianScenarioTask, tuple[float, float, float], str]:
     room_id = "mezzanine_bay"
     base_dir = scenario_root / "_base"
     assets_dir = base_dir / "generated_assets"
 
     cart_res = acquire_articraft_hero_asset(
-        "wheeled_utility_cart", assets_dir / "wheeled_utility_cart", articraft_cfg, fast_sdk_only
+        "wheeled_utility_cart", assets_dir / "wheeled_utility_cart", articraft_cfg
     )
     bin_res = acquire_articraft_hero_asset(
-        "hinged_lid_bin", assets_dir / "hinged_lid_bin", articraft_cfg, fast_sdk_only
+        "hinged_lid_bin", assets_dir / "hinged_lid_bin", articraft_cfg
     )
 
     # Mezzanine deck (5.80m x 1.40m x 0.56m) along north wall.
@@ -1703,7 +1697,6 @@ def _build_scenario_04(
 def _build_scenario_05(
     scenario_root: Path,
     articraft_cfg: ArticraftConfig,
-    fast_sdk_only: bool,
 ) -> tuple[Path, BayesianScenarioTask, tuple[float, float, float], str]:
     room_id = "airlock_lab"
     base_dir = scenario_root / "_base"
@@ -1711,13 +1704,13 @@ def _build_scenario_05(
 
     # Single visually-identical Articraft door mutated across {pull_hinge, slide_left, push_hinge}!
     door_res = acquire_articraft_hero_asset(
-        "hinged_access_door", assets_dir / "airlock_door", articraft_cfg, fast_sdk_only
+        "hinged_access_door", assets_dir / "airlock_door", articraft_cfg
     )
     lever_res = acquire_articraft_hero_asset(
-        "wall_lever_switch", assets_dir / "wall_lever_switch", articraft_cfg, fast_sdk_only
+        "wall_lever_switch", assets_dir / "wall_lever_switch", articraft_cfg
     )
     cab_res = acquire_articraft_hero_asset(
-        "wall_utility_cabinet", assets_dir / "high_specimen_cabinet", articraft_cfg, fast_sdk_only
+        "wall_utility_cabinet", assets_dir / "high_specimen_cabinet", articraft_cfg
     )
 
     plate = build_compound_box_sdf(
@@ -2099,7 +2092,6 @@ def generate_bayesian_scenario(
     scenario_id: str,
     output_root: Path,
     articraft_cfg: ArticraftConfig | None = None,
-    fast_sdk_only: bool = False,
     num_latent_worlds: int = 3,
     include_g1_preview: bool = True,
     render_photoreal: bool = True,
@@ -2121,12 +2113,11 @@ def generate_bayesian_scenario(
 
     console_logger.info(
         f"=== Building scenario '{scenario_id}' (provider={cfg.provider}, "
-        f"model={cfg.model}, fast_sdk_only={fast_sdk_only}) ==="
+        f"model={cfg.model}) ==="
     )
     base_dir, task, g1_start_local, lighting_preset = SCENARIO_BUILDERS[scenario_id](
         scenario_root=scenario_dir,
         articraft_cfg=cfg,
-        fast_sdk_only=fast_sdk_only,
     )
 
     # Convert room-local G1 spawn & standing platform coordinates into HouseScene world frame
@@ -2303,7 +2294,6 @@ def generate_all_bayesian_scenarios(
     output_root: Path,
     scenario_ids: list[str] | None = None,
     articraft_cfg: ArticraftConfig | None = None,
-    fast_sdk_only: bool = False,
     num_latent_worlds: int = 3,
     include_g1_preview: bool = True,
     render_photoreal: bool = True,
@@ -2323,7 +2313,6 @@ def generate_all_bayesian_scenarios(
             scenario_id=sid,
             output_root=out_root,
             articraft_cfg=articraft_cfg,
-            fast_sdk_only=fast_sdk_only,
             num_latent_worlds=num_latent_worlds,
             include_g1_preview=include_g1_preview,
             render_photoreal=render_photoreal,
@@ -2339,8 +2328,10 @@ def generate_all_bayesian_scenarios(
         "total_scenarios": len(results),
         "total_worlds": sum(r["num_worlds"] for r in results.values()),
         "total_elapsed_s": round(time.time() - t_start, 2),
-        "articraft_config": asdict(articraft_cfg or ArticraftConfig()),
-        "fast_sdk_only": fast_sdk_only,
+        "articraft_config": {
+            k: str(v) if isinstance(v, Path) else v
+            for k, v in asdict(articraft_cfg or ArticraftConfig()).items()
+        },
         "scenarios": results,
     }
     index_path = out_root / "benchmark_index.json"

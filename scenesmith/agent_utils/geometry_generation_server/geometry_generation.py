@@ -38,6 +38,7 @@ def generate_geometry_from_image(
     use_pipeline_caching: bool = True,
     backend: Literal["hunyuan3d", "sam3d"] = "hunyuan3d",
     sam3d_config: dict | None = None,
+    remote=None,
 ) -> None:
     """Generate 3D geometry with texture from a 2D image.
 
@@ -85,6 +86,7 @@ def generate_geometry_from_image(
             object_description=sam3d_config.get("object_description"),
             threshold=sam3d_config.get("threshold", 0.5),
             accelerated=sam3d_config.get("accelerated", False),
+            remote=remote,
             debug_folder=debug_folder,
             use_pipeline_caching=use_pipeline_caching,
         )

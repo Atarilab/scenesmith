@@ -1,0 +1,24 @@
+# @package _global_
+defaults:
+  - /profile: inventory
+  - _self_
+
+floor_plan_agent:
+  materials:
+    default_floor_material: Concrete034_4K-JPG
+experiment:
+  prompts:
+    - >-
+      A two-room warehouse with a 5 by 5 metre receiving bay west of a 4 by 5 metre
+      stockroom. Align north and south walls. Use concrete floors, light plaster,
+      3 metre ceilings, high exterior windows and one open exterior entry to receiving.
+      Center a single 1.30 m wide, 2.30 m high connecting door on the shared wall.
+      Fit a blue steel pedestrian door with dark jambs, a vision window, kick plate,
+      no sill, a 110 degree hinge swinging into receiving and a separately rotating
+      lever handle on both sides. Park an empty orange platform cart with four rolling
+      wheels near the north side of receiving and group exactly four separate sealed
+      cardboard shipping cartons on the floor on the south side. In the stockroom
+      place just one freestanding blue and orange four-level steel shelving unit
+      facing south near the north wall. Leave a wide clear aisle through both rooms.
+  photoreal_blender:
+    lighting_preset: industrial_bright

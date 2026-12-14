@@ -17,6 +17,7 @@ from pydrake.all import RigidTransform
 from scenesmith.agent_utils.articulated_retrieval_server import (
     ArticulatedRetrievalClient,
 )
+from scenesmith.agent_utils.articulated_retrieval_server.config import ArticulatedConfig
 from scenesmith.agent_utils.asset_library import PersistentAssetLibrary
 from scenesmith.agent_utils.asset_registry import AssetRegistry
 from scenesmith.agent_utils.asset_router import AssetRouter
@@ -26,6 +27,7 @@ from scenesmith.agent_utils.asset_router.dataclasses import (
     GeneratedGeometry,
     ModificationInfo,
 )
+from scenesmith.agent_utils.coacd_sdf import prepare_collisions
 from scenesmith.agent_utils.convex_decomposition_server import ConvexDecompositionClient
 from scenesmith.agent_utils.geometry_generation_server.client import (
     GeometryGenerationClient,
@@ -321,7 +323,13 @@ class AssetManager:
         # Initialize articulated retrieval client if articulated strategy is enabled.
         self.articulated_client: ArticulatedRetrievalClient | None = None
         articulated_enabled = cfg.asset_manager.router.strategies.articulated.enabled
-        if articulated_enabled:
+        if (
+            cfg.asset_manager.router.enabled
+            and articulated_enabled
+            and ArticulatedConfig.from_config(
+                cfg.asset_manager.articulated
+            ).has_enabled_sources
+        ):
             console_logger.info("Initializing articulated retrieval client")
             self.articulated_client = ArticulatedRetrievalClient(
                 host=articulated_server_host, port=articulated_server_port
@@ -439,8 +447,7 @@ class AssetManager:
                 physx_max_vertices_per_hull=physx_max_verts,
                 surface_fit_tolerance_m=surface_fit_tol,
             )
-        else:
-            # V-HACD method.
+        elif self.collision_method == "vhacd":
             return self.collision_client.generate_collision_geometry(
                 mesh_path=mesh_path,
                 method="vhacd",
@@ -456,6 +463,7 @@ class AssetManager:
                 physx_max_vertices_per_hull=physx_max_verts,
                 surface_fit_tolerance_m=surface_fit_tol,
             )
+        raise ValueError(f"Unknown collision method {self.collision_method!r}")
 
     def _validate_sam3d_config(self) -> None:
         """Validate SAM3D configuration at startup.
@@ -663,6 +671,7 @@ class AssetManager:
                 generate_drake_sdf(
                     visual_mesh_path=final_gltf_path,
                     collision_pieces=collision_pieces,
+                    collision_method=self.collision_method,
                     physics_analysis=physics_analysis,
                     output_path=sdf_path,
                     asset_name=config.short_name,
@@ -868,6 +877,7 @@ class AssetManager:
                 generate_drake_sdf(
                     visual_mesh_path=final_gltf_path,
                     collision_pieces=collision_pieces,
+                    collision_method=self.collision_method,
                     physics_analysis=physics_analysis,
                     output_path=sdf_path,
                     asset_name=config.short_name,
@@ -1037,6 +1047,48 @@ class AssetManager:
             successful_assets=successful_objects, failed_assets=failed_assets
         )
 
+    def _reuse_rigid_asset(
+        self,
+        description: str,
+        short_name: str,
+        dimensions: list[float],
+        object_type: ObjectType,
+        index: int,
+    ) -> SceneObject | None:
+        """Only reuse rigid geometry acquired from the configured source."""
+        if self.asset_library is None:
+            return None
+        name = self._sanitize_filename(short_name)
+        target = self.sdf_dir / f"{name}_lib_{time.time_ns()}_{index}"
+        hit = self.asset_library.lookup_and_materialize(
+            description=description,
+            short_name=short_name,
+            object_type=object_type,
+            desired_dimensions=dimensions,
+            target_sdf_dir=target,
+            rigid_source=self.general_asset_source,
+        )
+        if hit is None:
+            return None
+        if self.collision_method == "coacd":
+            prepare_collisions(hit.sdf_path)
+        return self._create_scene_object(
+            config=AssetPathConfig(
+                description=description,
+                short_name=short_name,
+                image_path=hit.image_path,
+                geometry_path=hit.gltf_path,
+                sdf_dir=target,
+            ),
+            object_type=object_type,
+            sdf_path=hit.sdf_path,
+            final_gltf_path=hit.gltf_path,
+            bbox_min=hit.bbox_min,
+            bbox_max=hit.bbox_max,
+            additional_metadata=hit.metadata,
+            scale_factor=hit.scale_factor,
+        )
+
     def generate_assets(self, request: AssetGenerationRequest) -> AssetGenerationResult:
         """Generate scene assets using configured source (generated or hssd).
 
@@ -1056,7 +1108,12 @@ class AssetManager:
             f"{'enabled' if self.router is not None else 'disabled'}."
         )
 
-        # Try persistent cross-scene asset library first when enabled.
+        # Classify first. A text match in the rigid library cannot establish
+        # whether this particular request needs a working joint.
+        if self.router is not None:
+            return self._generate_assets_with_router(request)
+
+        # Non-routed requests are all rigid.
         reused_assets: list[SceneObject] = []
         effective_request = request
         if self.asset_library is not None and request.object_descriptions:
@@ -1071,35 +1128,11 @@ class AssetManager:
                     request.desired_dimensions,
                 )
             ):
-                safe_name = self._sanitize_filename(short_name)
-                target_sdf_dir = self.sdf_dir / f"{safe_name}_lib_{int(time.time())}_{idx}"
-                hit = self.asset_library.lookup_and_materialize(
-                    description=desc,
-                    short_name=short_name,
-                    object_type=request.object_type,
-                    desired_dimensions=dims,
-                    target_sdf_dir=target_sdf_dir,
+                reused = self._reuse_rigid_asset(
+                    desc, short_name, dims, request.object_type, idx
                 )
-                if hit is not None:
-                    lib_cfg = AssetPathConfig(
-                        description=desc,
-                        short_name=short_name,
-                        image_path=hit.image_path,
-                        geometry_path=hit.gltf_path,
-                        sdf_dir=target_sdf_dir,
-                    )
-                    reused_assets.append(
-                        self._create_scene_object(
-                            config=lib_cfg,
-                            object_type=request.object_type,
-                            sdf_path=hit.sdf_path,
-                            final_gltf_path=hit.gltf_path,
-                            bbox_min=hit.bbox_min,
-                            bbox_max=hit.bbox_max,
-                            additional_metadata=hit.metadata,
-                            scale_factor=hit.scale_factor,
-                        )
-                    )
+                if reused is not None:
+                    reused_assets.append(reused)
                 else:
                     miss_descriptions.append(desc)
                     miss_short_names.append(short_name)
@@ -1129,10 +1162,7 @@ class AssetManager:
                     scene_id=request.scene_id,
                 )
 
-        # If router is enabled, analyze and potentially modify the request.
-        if self.router is not None:
-            result = self._generate_assets_with_router(effective_request)
-        elif self.general_asset_source == "hssd":
+        if self.general_asset_source == "hssd":
             result = self._retrieve_hssd_assets(effective_request)
         elif self.general_asset_source == "objaverse":
             result = self._retrieve_objaverse_assets(effective_request)
@@ -1336,6 +1366,22 @@ class AssetManager:
             modification_info=modification_info,
         )
 
+    def generate_item(self, item: "AssetItem") -> SceneObject:
+        """Acquire one already classified asset through the configured router."""
+        if self.router is None:
+            raise RuntimeError("Generating classified assets requires the asset router")
+        request = AssetGenerationRequest(
+            object_descriptions=[item.description],
+            short_names=[item.short_name],
+            object_type=item.object_type,
+            desired_dimensions=[item.dimensions],
+        )
+        result = self._generate_items_with_validation({item.description: item}, request)
+        if result.has_failures or len(result.successful_assets) != 1:
+            errors = [failed.error_message for failed in result.failed_assets]
+            raise RuntimeError(f"Failed to acquire {item.short_name}: {errors}")
+        return result.successful_assets[0]
+
     def _generate_items_with_validation(
         self, unique_items: dict[str, "AssetItem"], request: AssetGenerationRequest
     ) -> AssetGenerationResult:
@@ -1359,7 +1405,24 @@ class AssetManager:
         successful_assets: list[SceneObject] = []
 
         configured_workers = self.cfg.asset_manager.router.parallel_workers
-        items_list = list(unique_items.items())
+        items_list = []
+        for index, (description, item) in enumerate(unique_items.items()):
+            if item.strategies == ["generated"] and self.asset_library is not None:
+                reused = self._reuse_rigid_asset(
+                    description,
+                    item.short_name,
+                    item.dimensions,
+                    request.object_type,
+                    index,
+                )
+                if reused is not None:
+                    successful_assets.append(reused)
+                    continue
+            items_list.append((description, item))
+        if not items_list:
+            return AssetGenerationResult(
+                successful_assets=successful_assets, failed_assets=[]
+            )
         max_workers = min(configured_workers, len(items_list))
 
         console_logger.info(
@@ -1593,7 +1656,7 @@ class AssetManager:
         """
         item = articulated.item
         safe_name = self._sanitize_filename(item.short_name)
-        timestamp = int(time.time())
+        timestamp = time.time_ns()
         base_name = f"{safe_name}_{timestamp}"
 
         # Create output directory for combined geometry.
@@ -1621,6 +1684,9 @@ class AssetManager:
                 dest_texture = dest_sdf_dir / texture_file.name
                 if not dest_texture.exists():
                     shutil.copy2(texture_file, dest_texture)
+
+        # Rebuild unmarked dataset colliders on the local copy, per link.
+        prepare_collisions(copied_sdf_path)
 
         # Combine SDF visual meshes at default pose (joints=0) for geometry operations.
         console_logger.info(
@@ -1664,15 +1730,6 @@ class AssetManager:
 
         # Register the asset for reuse.
         self.registry.register(scene_obj)
-
-        # Persist to cross-scene asset library if enabled.
-        if self.asset_library is not None:
-            try:
-                self.asset_library.register_asset(scene_obj)
-            except Exception as exc:
-                console_logger.warning(
-                    f"Failed to persist articulated asset '{scene_obj.name}' to library: {exc}"
-                )
 
         console_logger.info(
             f"Articulated asset registered: {item.short_name} "
@@ -2051,6 +2108,7 @@ class AssetManager:
         generate_drake_sdf(
             visual_mesh_path=final_gltf_path,
             collision_pieces=collision_pieces,
+            collision_method=self.collision_method,
             physics_analysis=physics_analysis,
             output_path=sdf_path,
             asset_name=config.short_name,

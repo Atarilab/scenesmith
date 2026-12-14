@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import shutil
 import subprocess
+import sys
 
-from glob import glob
+from importlib import metadata
 from pathlib import Path
 
 console_logger = logging.getLogger(__name__)
@@ -24,73 +27,66 @@ console_logger = logging.getLogger(__name__)
 _cuda_env_configured = False
 
 
+def _torch_cuda_major() -> int:
+    """Read PyTorch's CUDA dependency without importing torch in a GPU worker."""
+    try:
+        requirements = metadata.requires("torch") or []
+    except metadata.PackageNotFoundError:
+        requirements = []
+    for requirement in requirements:
+        match = re.match(r"nvidia-cuda-runtime(?:-cu|\s*\(?==)(\d+)", requirement)
+        if match:
+            return int(match[1])
+    # Default used by the project's pinned Linux PyTorch wheel.
+    return 12
+
+
+def _nvcc_version(home: Path) -> tuple[int, int] | None:
+    """Return the toolkit version, including for unversioned CUDA symlinks."""
+    compiler = home / "bin" / "nvcc"
+    if not compiler.is_file():
+        return None
+    try:
+        output = subprocess.check_output(
+            [str(compiler), "--version"], text=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"release (\d+)\.(\d+)", output)
+    return (int(match[1]), int(match[2])) if match else None
+
+
 def detect_cuda_home() -> Path | None:
-    """Auto-detect CUDA installation directory.
+    """Honor compatible CUDA_HOME, otherwise use the newest matching toolkit."""
+    major = _torch_cuda_major()
+    if os.environ.get("CUDA_HOME"):
+        override = Path(os.environ["CUDA_HOME"]).expanduser()
+        version = _nvcc_version(override)
+        if version and version[0] == major:
+            return override
+        console_logger.info("Ignoring %s, PyTorch needs CUDA %d.x", override, major)
 
-    Searches in order of priority:
-    1. CUDA_HOME environment variable (user override)
-    2. sam3d-objects conda environment (known working config for texture baking)
-       The conda environment has bundled CUDA that's compatible with pip-installed
-       Warp, which is critical for nvdiffrast JIT compilation.
-    3. Common system CUDA installation paths (newest first)
-
-    Returns:
-        Path to CUDA installation, or None if not found.
-    """
-    # Priority 1: User-specified CUDA_HOME.
-    if "CUDA_HOME" in os.environ:
-        cuda_home = Path(os.environ["CUDA_HOME"])
-        if (cuda_home / "bin" / "nvcc").exists():
-            return cuda_home
-
-    # Priority 2: sam3d-objects conda environment.
-    # This environment has bundled CUDA toolkit that's compatible with the
-    # pip-installed Warp package. Using this ensures nvdiffrast JIT compilation
-    # works correctly. The demo_text_to_3d.py script uses this approach.
-    conda_cuda_paths = [
-        "~/miniforge3/envs/sam3d-objects",
+    prefix = Path(sys.prefix)
+    candidates = [
+        *prefix.glob("cuda-*"),
+        prefix / "cuda",
+        prefix,
+        Path.home() / "miniforge3/envs/sam3d-objects",
+        *Path("/usr/local").glob("cuda-*"),
+        Path("/usr/local/cuda"),
+        Path("/opt/cuda"),
     ]
-    for conda_path in conda_cuda_paths:
-        cuda_home = Path(conda_path).expanduser()
-        # Check for CUDA headers (nvcc may not exist in conda env, but headers do).
-        cuda_include = cuda_home / "targets" / "x86_64-linux" / "include"
-        if cuda_include.exists() and (cuda_include / "cuda.h").exists():
-            console_logger.info(
-                f"Using conda environment CUDA at {cuda_home} "
-                "(matches pip-installed Warp)"
-            )
-            return cuda_home
-        # Also check standard include location.
-        cuda_include_alt = cuda_home / "include"
-        if cuda_include_alt.exists() and (cuda_include_alt / "cuda.h").exists():
-            console_logger.info(
-                f"Using conda environment CUDA at {cuda_home} "
-                "(matches pip-installed Warp)"
-            )
-            return cuda_home
+    compiler = shutil.which("nvcc")
+    if compiler:
+        candidates.append(Path(compiler).resolve().parent.parent)
 
-    # Priority 3: Search common system locations (newest CUDA 12.x first).
-    search_patterns = [
-        "/usr/local/cuda-12.4",
-        "/usr/local/cuda-12.*",
-        "/usr/local/cuda",
-        "/opt/cuda",
-    ]
-
-    for pattern in search_patterns:
-        if "*" in pattern:
-            # Glob pattern - sort descending to get newest first.
-            matches = sorted(glob(pattern), reverse=True)
-            for match in matches:
-                cuda_home = Path(match)
-                if (cuda_home / "bin" / "nvcc").exists():
-                    return cuda_home
-        else:
-            cuda_home = Path(pattern)
-            if cuda_home.exists() and (cuda_home / "bin" / "nvcc").exists():
-                return cuda_home
-
-    return None
+    best_home = None
+    best_minor = -1
+    for home in dict.fromkeys(candidate.resolve() for candidate in candidates):
+        version = _nvcc_version(home)
+        if version and version[0] == major and version[1] > best_minor:
+            best_home, best_minor = home, version[1]
+    return best_home
 
 
 def detect_gpu_compute_capability() -> str | None:
@@ -209,17 +205,12 @@ def ensure_cuda_env() -> bool:
     # Ensure nvcc is in PATH.
     cuda_bin = cuda_home / "bin"
     nvvm_bin = cuda_home / "nvvm" / "bin"
-    path_additions = []
-    current_path = os.environ.get("PATH", "")
-
-    if str(cuda_bin) not in current_path:
-        path_additions.append(str(cuda_bin))
-    if nvvm_bin.exists() and str(nvvm_bin) not in current_path:
-        path_additions.append(str(nvvm_bin))
-
-    if path_additions:
-        os.environ["PATH"] = ":".join(path_additions) + ":" + current_path
-        console_logger.info(f"Added to PATH: {path_additions}")
+    # CUDA_HOME/bin may already appear behind a different nvcc on PATH.
+    paths = [str(cuda_bin)]
+    if nvvm_bin.is_dir():
+        paths.append(str(nvvm_bin))
+    paths.extend(os.environ.get("PATH", "").split(os.pathsep))
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(paths))
 
     # Set CUDACXX to force correct nvcc.
     nvcc_path = cuda_bin / "nvcc"
@@ -261,3 +252,7 @@ def ensure_cuda_env() -> bool:
     _cuda_env_configured = True
     console_logger.info("CUDA environment configured successfully for nvdiffrast")
     return True
+
+
+if __name__ == "__main__":
+    print(detect_cuda_home() or "")

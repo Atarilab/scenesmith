@@ -23,7 +23,7 @@ class AssetItem:
     """Type: FURNITURE, MANIPULAND, or EITHER."""
 
     strategies: list[str]
-    """Strategy chain to try, e.g. ["articulated", "generated"]."""
+    """Requested strategies. Articulation requires a jointed asset."""
 
     thin_covering_type: str | None = None
     """Type of thin covering texture: "tileable" or "single_image".
@@ -124,7 +124,7 @@ class ArticulatedGeometry:
     """The item that was retrieved."""
 
     source: str
-    """Data source: 'partnet_mobility' or 'artvip'."""
+    """Source: 'articraft', 'partnet_mobility' or 'artvip'."""
 
     object_id: str
     """Object ID within the source dataset (for provenance tracking)."""
