@@ -63,14 +63,16 @@ LIGHTING_PRESETS: dict[str, dict[str, Any]] = {
         "exposure": -0.2,
     },
     "industrial_bright": {
-        "sky_sun_elevation_deg": 42.0,
+        "environment": "factory_yard_2k.hdr",
+        "linear_fixtures": True,
+        "sky_sun_elevation_deg": 57.0,
         "sky_sun_rotation_deg": 35.0,
-        "sky_strength": 0.30,
+        "sky_strength": 3.2,
         "sky_air_density": 1.2,
         "sky_dust_density": 1.4,
-        "interior_fill_w_per_m2": 10.0,
+        "interior_fill_w_per_m2": 5.6,
         "interior_color": (0.96, 0.98, 1.0),
-        "exposure": -0.75,
+        "exposure": -0.3,
     },
 }
 
@@ -89,7 +91,15 @@ def resolve_lighting_preset(
         low = scene_prompt.lower()
         if any(
             kw in low
-            for kw in ("warehouse", "logistics", "factory", "workcell", "industrial", "garage", "lab")
+            for kw in (
+                "warehouse",
+                "logistics",
+                "factory",
+                "workcell",
+                "industrial",
+                "garage",
+                "lab",
+            )
         ):
             return "industrial_bright", dict(LIGHTING_PRESETS["industrial_bright"])
         return "daylight_sunny", dict(LIGHTING_PRESETS["daylight_sunny"])
@@ -137,7 +147,9 @@ def configure_cycles_and_agx(
     try:
         scene.view_settings.view_transform = cfg.color_transform
     except Exception as exc:
-        console_logger.warning(f"Could not set view_transform={cfg.color_transform}: {exc}")
+        console_logger.warning(
+            f"Could not set view_transform={cfg.color_transform}: {exc}"
+        )
     try:
         scene.view_settings.look = cfg.color_look
     except Exception:
@@ -153,7 +165,8 @@ def setup_physical_world(
     preset_params: dict[str, Any],
     hdri_dir: str | None = None,
     seed: int = 42,
-) -> None:
+    lighting_collection: bpy.types.Collection | None = None,
+) -> str:
     """Configure Nishita physical sky or HDRI environment lighting (replaces peach world)."""
     scene = bpy.context.scene
     world = bpy.data.worlds.new("PhotorealWorld")
@@ -182,6 +195,10 @@ def setup_physical_world(
             if candidates:
                 hdri_file = random.Random(seed).choice(candidates)
 
+    elif preset_params.get("environment"):
+        hdri_file = (
+            Path(__file__).parent / "environments" / preset_params["environment"]
+        )
     if hdri_file is not None and hdri_file.exists():
         tex_coord = nodes.new("ShaderNodeTexCoord")
         tex_coord.location = (-550, 0)
@@ -198,7 +215,24 @@ def setup_physical_world(
         links.new(tex_coord.outputs["Generated"], mapping.inputs["Vector"])
         links.new(mapping.outputs["Vector"], env_tex.inputs["Vector"])
         links.new(env_tex.outputs["Color"], bg.inputs["Color"])
+        if not hdri_dir:
+            # The bundled overcast panorama has no resolved solar disc. Add
+            # soft directional daylight aligned with its brightest cloud bank.
+            sun = bpy.data.lights.new("DiffuseDaylight", type="SUN")
+            sun.energy = 6.0
+            sun.color = (1.0, 0.93, 0.84)
+            sun.angle = math.radians(8.0)
+            source = bpy.data.objects.new(sun.name, sun)
+            (lighting_collection or scene.collection).objects.link(source)
+            source.rotation_euler = (
+                math.radians(90 - preset_params["sky_sun_elevation_deg"]),
+                0,
+                math.radians(43 - preset_params["sky_sun_rotation_deg"]),
+            )
+        return hdri_file.name
     else:
+        if preset_params.get("environment"):
+            bg.inputs["Strength"].default_value = 0.30
         sky = nodes.new("ShaderNodeTexSky")
         sky.location = (-100, 0)
         sky.sky_type = "NISHITA"
@@ -215,6 +249,7 @@ def setup_physical_world(
         sky.dust_density = float(preset_params.get("sky_dust_density", 1.5))
         sky.ozone_density = 1.0
         links.new(sky.outputs["Color"], bg.inputs["Color"])
+        return "Nishita"
 
 
 def add_window_portals(
@@ -230,7 +265,9 @@ def add_window_portals(
         light_data.size_y = float(portal["height"])
         if hasattr(light_data, "cycles") and hasattr(light_data.cycles, "is_portal"):
             light_data.cycles.is_portal = True
-        light_obj = bpy.data.objects.new(name=f"WindowPortal_{idx}", object_data=light_data)
+        light_obj = bpy.data.objects.new(
+            name=f"WindowPortal_{idx}", object_data=light_data
+        )
         lighting_collection.objects.link(light_obj)
 
         pos = Vector(portal["center"])
@@ -262,7 +299,16 @@ def add_practical_interior_lights(
         name_low = str(fix.get("name", "")).lower()
         if not any(
             kw in name_low
-            for kw in ("light", "lamp", "chandelier", "pendant", "sconce", "bay", "panel", "fixture")
+            for kw in (
+                "light",
+                "lamp",
+                "chandelier",
+                "pendant",
+                "sconce",
+                "bay",
+                "panel",
+                "fixture",
+            )
         ):
             continue
         pos = fix["position"]
@@ -274,7 +320,9 @@ def add_practical_interior_lights(
         light_data.color = color
         if hasattr(light_data, "spread"):
             light_data.spread = math.radians(125.0)
-        light_obj = bpy.data.objects.new(name=f"FixtureLight_{idx}", object_data=light_data)
+        light_obj = bpy.data.objects.new(
+            name=f"FixtureLight_{idx}", object_data=light_data
+        )
         lighting_collection.objects.link(light_obj)
         light_obj.location = (float(pos[0]), float(pos[1]), max(z_bottom - 0.03, 1.8))
         light_obj.rotation_euler = (0.0, 0.0, 0.0)
@@ -290,11 +338,15 @@ def add_practical_interior_lights(
                         (n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"),
                         None,
                     )
-                    if bsdf and "Emission Strength" in bsdf.inputs and (
-                        "bulb" in mat.name.lower()
-                        or "glass" in mat.name.lower()
-                        or "shade" in mat.name.lower()
-                        or "emit" in mat.name.lower()
+                    if (
+                        bsdf
+                        and "Emission Strength" in bsdf.inputs
+                        and (
+                            "bulb" in mat.name.lower()
+                            or "glass" in mat.name.lower()
+                            or "shade" in mat.name.lower()
+                            or "emit" in mat.name.lower()
+                        )
                     ):
                         bsdf.inputs["Emission Color"].default_value = (*color, 1.0)
                         bsdf.inputs["Emission Strength"].default_value = 4.0
@@ -311,22 +363,24 @@ def add_practical_interior_lights(
 
         # Scale fill down when practical fixtures already exist.
         effective_w_per_m2 = w_per_m2 * (0.45 if has_fixtures else 1.0)
-        nx = 2 if width >= 5.5 else 1
-        ny = 2 if depth >= 5.5 else 1
+        linear = preset_params.get("linear_fixtures", False) and not has_fixtures
+        nx = max(1, round(width / 2.7)) if linear else (2 if width >= 5.5 else 1)
+        ny = max(1, round(depth / 2.7)) if linear else (2 if depth >= 5.5 else 1)
         num_panels = nx * ny
-        panel_energy = max(45.0, (area_m2 * effective_w_per_m2) / num_panels)
+        panel_energy = (area_m2 * effective_w_per_m2) / num_panels
 
         for ix in range(nx):
             for iy in range(ny):
-                px = cx + ((ix + 0.5) / nx - 0.5) * width * 0.65
-                py = cy + ((iy + 0.5) / ny - 0.5) * depth * 0.65
-                pz = max(wall_h - 0.04, 1.8)
+                spacing = 0.9 if linear else 0.65
+                px = cx + ((ix + 0.5) / nx - 0.5) * width * spacing
+                py = cy + ((iy + 0.5) / ny - 0.5) * depth * spacing
+                pz = wall_h - 0.08
                 ldata = bpy.data.lights.new(
                     name=f"CeilingPanel_{rid}_{ix}_{iy}", type="AREA"
                 )
                 ldata.shape = "RECTANGLE"
-                ldata.size = min(1.2, width * 0.28)
-                ldata.size_y = min(0.8, depth * 0.28)
+                ldata.size = min(1.2, width * 0.72 / nx)
+                ldata.size_y = min(0.18 if linear else 0.8, depth * 0.72 / ny)
                 ldata.energy = panel_energy
                 ldata.color = color
                 if hasattr(ldata, "spread"):
@@ -336,6 +390,7 @@ def add_practical_interior_lights(
                 )
                 lighting_collection.objects.link(lobj)
                 lobj.location = (px, py, pz)
+                lobj["linear_fixture"] = linear
                 lobj.rotation_euler = (0.0, 0.0, 0.0)
                 lights_added += 1
 
@@ -346,6 +401,7 @@ def create_photoreal_cameras(
     cameras_collection: bpy.types.Collection,
     room_boxes: list[dict[str, Any]],
     furniture_centers: list[tuple[float, float, float]],
+    aspect_ratio: float = 16 / 9,
 ) -> dict[str, bpy.types.Object]:
     """Place collision-aware interior hero cameras and a cutaway overview camera."""
     cameras: dict[str, bpy.types.Object] = {}
@@ -358,20 +414,14 @@ def create_photoreal_cameras(
     w, d = float(main_room["width"]), float(main_room["depth"])
     h = float(main_room["wall_height"])
 
-    # Compute target point: weighted average of furniture inside main room, or room center.
+    # Keep the primary and reverse views focused on this room.
     in_room_pts = [
         p
         for p in furniture_centers
-        if abs(p[0] - cx) <= w * 0.5 and abs(p[1] - cy) <= d * 0.5
+        if abs(p[0] - cx) <= w * 0.5 + 1e-4 and abs(p[1] - cy) <= d * 0.5 + 1e-4
     ]
-    if in_room_pts:
-        mean_pt = np.mean(in_room_pts, axis=0)
-        target = Vector((float(mean_pt[0]), float(mean_pt[1]), min(1.0, max(0.55, float(mean_pt[2])))))
-    else:
-        target = Vector((cx, cy, min(1.0, h * 0.4)))
-
-    eye_z = min(1.55, h * 0.62)
-    margin = 0.55
+    eye_z = min(1.38, h * 0.55)
+    margin = min(0.40, 0.15 * min(w, d))
     candidate_corners = [
         Vector((cx - w * 0.5 + margin, cy - d * 0.5 + margin, eye_z)),
         Vector((cx + w * 0.5 - margin, cy + d * 0.5 - margin, eye_z)),
@@ -379,28 +429,55 @@ def create_photoreal_cameras(
         Vector((cx - w * 0.5 + margin, cy + d * 0.5 - margin, eye_z)),
     ]
     if in_room_pts:
+
         def _min_furn_dist(corner: Vector) -> float:
             return min(
-                math.hypot(corner.x - fp[0], corner.y - fp[1])
-                for fp in in_room_pts
+                math.hypot(corner.x - fp[0], corner.y - fp[1]) for fp in in_room_pts
             )
+
         ranked_corners = sorted(candidate_corners, key=_min_furn_dist, reverse=True)
     else:
         ranked_corners = candidate_corners
 
-    hero_corners = [
-        ("hero_1", ranked_corners[0]),
-        ("hero_2", ranked_corners[1]),
+    # A reverse angle covers assets behind the first camera. Avoid positions
+    # occupied at eye height, but allow a view from above a low object.
+    first = ranked_corners[0]
+    alternatives = [
+        c
+        for c in ranked_corners[1:]
+        if all(
+            p[2] * 2 < eye_z or math.hypot(p[0] - c.x, p[1] - c.y) > 0.7
+            for p in in_room_pts
+        )
     ]
+    reverse = max(alternatives or ranked_corners[1:], key=lambda c: (c - first).length)
+    hero_corners = [("hero_1", first), ("hero_2", reverse)]
 
     for cam_name, cam_pos in hero_corners:
         cam_data = bpy.data.cameras.new(name=cam_name)
         cam_data.type = "PERSP"
-        cam_data.lens = 24.0
+        cam_data.lens = 22.0
         cam_data.sensor_width = 36.0
         cam_data.clip_start = 0.05
         cam_data.clip_end = 200.0
         cam_data.dof.use_dof = True
+        # Aim beyond nearby objects so a cluster at one wall cannot dominate
+        # both photographs. Use the actual height of the subject.
+        far = [
+            p
+            for p in in_room_pts
+            if math.hypot(p[0] - cam_pos.x, p[1] - cam_pos.y) >= 0.46 * min(w, d)
+        ]
+        target = Vector((cx, cy, min(1.0, h * 0.4)))
+        if far:
+            focus = np.mean(far, axis=0)
+            target = Vector(
+                (
+                    0.6 * cx + 0.4 * focus[0],
+                    0.6 * cy + 0.4 * focus[1],
+                    max(0.72, min(eye_z, max(p[2] for p in far))),
+                )
+            )
         cam_data.dof.focus_distance = float((target - cam_pos).length)
         cam_data.dof.aperture_fstop = 5.6
 
@@ -410,20 +487,46 @@ def create_photoreal_cameras(
         look_at_target(cam_obj, target)
         cameras[cam_name] = cam_obj
 
-    # Cutaway isometric overview camera spanning the entire house.
+    # Include an interior view of each secondary room, using the same camera
+    # settings as the main room and looking toward its contents.
+    for index, room in enumerate(room_boxes):
+        if room is main_room:
+            continue
+        x, y = room["center_x"], room["center_y"]
+        dx, dy = room["width"] / 2, room["depth"] / 2
+        points = [
+            p for p in furniture_centers if abs(p[0] - x) < dx and abs(p[1] - y) < dy
+        ]
+        focus = np.mean(points, axis=0) if points else (x, y, 0.8)
+        name = f"room_{index + 1}"
+        cam = bpy.data.objects.new(name, cameras["hero_1"].data.copy())
+        cameras_collection.objects.link(cam)
+        cam.location = Vector(
+            (
+                x + (dx - margin) * (-1 if focus[0] >= x else 1),
+                y + (dy - margin) * (-1 if focus[1] >= y else 1),
+                min(1.55, room["wall_height"] * 0.62),
+            )
+        )
+        target = Vector((focus[0], focus[1], max(0.85, focus[2])))
+        cam.data.dof.focus_distance = (target - cam.location).length
+        look_at_target(cam, target)
+        cameras[name] = cam
+
+    # Fit the projected building bounds, including the roofline, at any aspect.
     all_min_x = min(r["center_x"] - r["width"] * 0.5 for r in room_boxes)
     all_max_x = max(r["center_x"] + r["width"] * 0.5 for r in room_boxes)
     all_min_y = min(r["center_y"] - r["depth"] * 0.5 for r in room_boxes)
     all_max_y = max(r["center_y"] + r["depth"] * 0.5 for r in room_boxes)
+    height = max(r["wall_height"] for r in room_boxes)
     house_center = Vector(
-        ((all_min_x + all_max_x) * 0.5, (all_min_y + all_max_y) * 0.5, h * 0.35)
+        ((all_min_x + all_max_x) * 0.5, (all_min_y + all_max_y) * 0.5, height * 0.5)
     )
     span = max(all_max_x - all_min_x, all_max_y - all_min_y, 3.0)
-    cutaway_pos = house_center + Vector((-span * 0.85, -span * 0.85, span * 0.95))
+    cutaway_pos = house_center + Vector((-span * 0.44, -span, span * 1.15))
 
     cut_data = bpy.data.cameras.new(name="cutaway")
-    cut_data.type = "PERSP"
-    cut_data.lens = 35.0
+    cut_data.type = "ORTHO"
     cut_data.sensor_width = 36.0
     cut_data.clip_start = 0.05
     cut_data.clip_end = 500.0
@@ -431,6 +534,14 @@ def create_photoreal_cameras(
     cameras_collection.objects.link(cut_obj)
     cut_obj.location = cutaway_pos
     look_at_target(cut_obj, house_center)
+    rotation = cut_obj.rotation_euler.to_matrix().transposed()
+    extent = Vector((all_max_x - all_min_x, all_max_y - all_min_y, height))
+    width, depth = (
+        sum(abs(v) * s for v, s in zip(row, extent)) for row in rotation[:2]
+    )
+    cut_data.ortho_scale = (
+        1.07 * max(width, depth * aspect_ratio) / min(1.0, aspect_ratio)
+    )
     cameras["cutaway"] = cut_obj
 
     bpy.context.scene.camera = cameras["hero_1"]
@@ -469,7 +580,9 @@ def render_photoreal_previews(
             if wall_objects_for_cutaway:
                 for obj in wall_objects_for_cutaway:
                     lname = obj.name.lower()
-                    if ("south_wall" in lname or "west_wall" in lname) and not obj.hide_render:
+                    if (
+                        "south_wall" in lname or "west_wall" in lname
+                    ) and not obj.hide_render:
                         obj.hide_render = True
                         hidden_objs.append(obj)
 

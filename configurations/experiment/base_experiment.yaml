@@ -142,9 +142,9 @@ sim_export:
 photoreal_blender:
   enabled: false
   engine: "CYCLES"
-  samples: 96
+  samples: 128
   use_adaptive_sampling: true
-  noise_threshold: 0.02
+  noise_threshold: 0.012
   use_denoising: true
   color_transform: "AgX"
   color_look: "AgX - Medium High Contrast"
@@ -158,7 +158,7 @@ photoreal_blender:
   upgrade_materials: true
   pack_textures: true
   render_previews: true
-  preview_resolution: [1280, 720]
+  preview_resolution: [1920, 1200]
   render_depth: false
   state_filename: "house_state_settled.json"
 

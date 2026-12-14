@@ -30,9 +30,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("scene_dir", type=Path, help="Scene directory (e.g. scene_000)")
     parser.add_argument("--output", "-o", type=Path, default=None)
     parser.add_argument("--state-path", type=Path, default=None)
-    parser.add_argument("--samples", type=int, default=96)
-    parser.add_argument("--width", type=int, default=1280)
-    parser.add_argument("--height", type=int, default=720)
+    defaults = PhotorealBlenderConfig()
+    parser.add_argument("--samples", type=int, default=defaults.samples)
+    parser.add_argument("--width", type=int, default=defaults.preview_resolution[0])
+    parser.add_argument("--height", type=int, default=defaults.preview_resolution[1])
+    parser.add_argument("--exposure", type=float, default=defaults.exposure)
+    parser.add_argument(
+        "--noise-threshold", type=float, default=defaults.noise_threshold
+    )
+    parser.add_argument("--no-denoising", action="store_true")
+    parser.add_argument("--no-adaptive-sampling", action="store_true")
     parser.add_argument(
         "--lighting-preset",
         default="auto",
@@ -57,6 +64,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = PhotorealBlenderConfig(
         samples=args.samples,
+        exposure=args.exposure,
+        noise_threshold=args.noise_threshold,
+        use_denoising=not args.no_denoising,
+        use_adaptive_sampling=not args.no_adaptive_sampling,
         lighting_preset=args.lighting_preset,
         hdri_dir=args.hdri_dir,
         seed=args.seed,

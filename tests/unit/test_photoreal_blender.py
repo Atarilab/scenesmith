@@ -13,7 +13,13 @@ import trimesh
 from PIL import Image
 
 from scenesmith.photoreal_blender.config import PhotorealBlenderConfig
-from scenesmith.photoreal_blender.scene_assembler import build_photoreal_blend_for_scene
+from scenesmith.photoreal_blender.material_enhancer import (
+    enhance_object_materials_for_cycles,
+)
+from scenesmith.photoreal_blender.scene_assembler import (
+    _placed_room_center,
+    build_photoreal_blend_for_scene,
+)
 
 
 class TestPhotorealBlenderPipeline(unittest.TestCase):
@@ -104,7 +110,12 @@ class TestPhotorealBlenderPipeline(unittest.TestCase):
                 "wall_height": 2.8,
                 "house_prompt": "A sunny modern kitchen with a wooden table and ceramic mug.",
                 "placed_rooms": [
-                    {"room_id": "main", "position": [0.0, 0.0], "width": 4.0, "depth": 4.0}
+                    {
+                        "room_id": "main",
+                        "position": [0.0, 0.0],
+                        "width": 4.0,
+                        "depth": 4.0,
+                    }
                 ],
                 "doors": [],
                 "windows": [],
@@ -121,7 +132,10 @@ class TestPhotorealBlenderPipeline(unittest.TestCase):
                         "walls": [],
                         "openings": [],
                         "floor": {
-                            "transform": {"translation": [0, 0, 0], "rotation_wxyz": [1, 0, 0, 0]},
+                            "transform": {
+                                "translation": [0, 0, 0],
+                                "rotation_wxyz": [1, 0, 0, 0],
+                            },
                             "bbox_min": [-2.0, -2.0, -0.1],
                             "bbox_max": [2.0, 2.0, 0.0],
                         },
@@ -165,6 +179,75 @@ class TestPhotorealBlenderPipeline(unittest.TestCase):
             json.dumps(state), encoding="utf-8"
         )
 
+    def test_adjacent_rooms_share_a_wall_in_world_coordinates(self) -> None:
+        left = {"position": [0, -1], "width": 5, "depth": 5}
+        right = {"position": [5, -1], "width": 4, "depth": 5}
+        lx, ly = _placed_room_center(left)
+        rx, ry = _placed_room_center(right)
+        self.assertEqual((lx + left["width"] / 2, ly), (5, 1.5))
+        self.assertEqual((rx - right["width"] / 2, ry), (5, 1.5))
+
+    @staticmethod
+    def _part(name, rgba):
+        obj = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+        mat = bpy.data.materials.new(name="part")
+        mat.use_nodes = True
+        mat.diffuse_color = rgba
+        bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Base Color"].default_value = rgba
+        obj.data.materials.append(mat)
+        return obj, bsdf
+
+    def test_mixed_surfaces_and_glazing(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        frame, paint = self._part("frame", (0.03, 0.1, 0.66, 1))
+        axle, steel = self._part("axle", (0.52, 0.54, 0.56, 1))
+        tire, rubber = self._part("wheel", (0.06, 0.06, 0.06, 1))
+        panel, _ = self._part("panel", (0.55, 0.72, 0.92, 0.30))
+        enhance_object_materials_for_cycles(
+            [frame, axle, tire, panel],
+            physical_material="wood",
+            description="Steel chassis with a glazed panel and rubber tires",
+        )
+        self.assertEqual(paint.inputs["Metallic"].default_value, 0)
+        self.assertGreater(steel.inputs["Metallic"].default_value, 0.8)
+        self.assertEqual(tire.data.materials[0]["scenesmith_surface"], "rubber")
+        self.assertTrue(rubber.inputs["Roughness"].is_linked)
+        self.assertIn("ArchitecturalGlass", panel.data.materials[0].name)
+
+    def test_imported_pbr_maps_are_preserved(self):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        obj, shader = self._part("fixture", (0.1, 0.5, 0.9, 1))
+        tree = obj.data.materials[0].node_tree
+        roughness = tree.nodes.new("ShaderNodeTexImage")
+        tree.links.new(roughness.outputs["Color"], shader.inputs["Roughness"])
+        before = len(tree.nodes)
+        enhance_object_materials_for_cycles([obj], physical_material="steel")
+        self.assertEqual(len(tree.nodes), before)
+        self.assertEqual(shader.inputs["Roughness"].links[0].from_node, roughness)
+
+    def test_industrial_environment_is_packed_with_the_scene(self):
+        scene_dir = self.root / "scene_000"
+        self._write_minimal_scene(scene_dir)
+        cfg = PhotorealBlenderConfig(
+            lighting_preset="industrial_bright", render_previews=False
+        )
+        report = build_photoreal_blend_for_scene(scene_dir=scene_dir, cfg=cfg)
+        self.assertEqual(report["environment"], "factory_yard_2k.hdr")
+        self.assertTrue(bpy.data.images[report["environment"]].packed_file)
+        self.assertTrue(
+            any(
+                obj.name.endswith("_diffuser")
+                for obj in bpy.data.collections["Ceilings"].objects
+            )
+        )
+        scene = bpy.context.scene
+        self.assertEqual(scene.cycles.samples, 128)
+        self.assertEqual(
+            (scene.render.resolution_x, scene.render.resolution_y), (1920, 1200)
+        )
+        self.assertFalse(report["rendered_previews"])
+
     def test_build_photoreal_blend_and_render_preview(self) -> None:
         scene_dir = self.root / "scene_000"
         self._write_minimal_scene(scene_dir)
@@ -182,6 +265,7 @@ class TestPhotorealBlenderPipeline(unittest.TestCase):
         )
 
         blend_path = Path(report["blend_path"])
+        self.assertEqual(report["environment"], "Nishita")
         self.assertTrue(blend_path.exists())
         self.assertGreater(blend_path.stat().st_size, 10_000)
 

@@ -32,7 +32,7 @@ experiment:
   photoreal_blender:
     enabled: true
     engine: "CYCLES"
-    samples: 96
+    samples: 128
     use_adaptive_sampling: true
     use_denoising: true
     color_transform: "AgX"
@@ -44,7 +44,7 @@ experiment:
     upgrade_materials: true
     pack_textures: true
     render_previews: true
-    preview_resolution: [1280, 720]
+    preview_resolution: [1920, 1200]
     state_filename: "house_state_settled.json"
 
   robot_planning:

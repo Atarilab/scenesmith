@@ -138,7 +138,11 @@ def _resolve_sdf_mesh_uri(uri: str, sdf_dir: Path, scene_dir: Path) -> Path | No
     parts = pkg_path.split("/", 1)
     if len(parts) == 2:
         pkg_name, rel = parts
-        for parent in (sdf_dir.parent, sdf_dir.parent.parent, sdf_dir.parent.parent.parent):
+        for parent in (
+            sdf_dir.parent,
+            sdf_dir.parent.parent,
+            sdf_dir.parent.parent.parent,
+        ):
             for c in (parent / rel, parent / pkg_name / rel):
                 if c.exists():
                     return c.resolve()
@@ -146,7 +150,9 @@ def _resolve_sdf_mesh_uri(uri: str, sdf_dir: Path, scene_dir: Path) -> Path | No
     return cand if cand.exists() else None
 
 
-def _read_physics_material(sdf_path: Path, metadata: dict[str, Any] | None, fallback_name: str) -> str:
+def _read_physics_material(
+    sdf_path: Path, metadata: dict[str, Any] | None, fallback_name: str
+) -> str:
     if metadata and metadata.get("material"):
         return str(metadata["material"])
     meta_file = sdf_path.parent / "physics_metadata.json"
@@ -160,9 +166,7 @@ def _read_physics_material(sdf_path: Path, metadata: dict[str, Any] | None, fall
     return infer_material_from_name(fallback_name, default="wood")
 
 
-def _extract_sdf_visuals(
-    sdf_path: Path, scene_dir: Path
-) -> list[dict[str, Any]]:
+def _extract_sdf_visuals(sdf_path: Path, scene_dir: Path) -> list[dict[str, Any]]:
     """Extract all visual mesh entries with model-frame transforms and scales from SDF."""
     tree = _parse_sdf_xml(sdf_path)
     model = tree.getroot().find(".//model")
@@ -183,7 +187,9 @@ def _extract_sdf_visuals(
             uri_el = mesh_el.find("uri")
             if uri_el is None or not uri_el.text:
                 continue
-            mesh_path = _resolve_sdf_mesh_uri(uri_el.text.strip(), sdf_path.parent, scene_dir)
+            mesh_path = _resolve_sdf_mesh_uri(
+                uri_el.text.strip(), sdf_path.parent, scene_dir
+            )
             if mesh_path is None:
                 continue
             scale_el = mesh_el.find("scale")
@@ -228,6 +234,7 @@ def _import_mesh_into_collection(
 ) -> list["bpy.types.Object"]:
     """Import GLTF/GLB/OBJ mesh directly into Blender and apply exact world transform."""
     import bpy
+
     from mathutils import Matrix
 
     before = set(bpy.data.objects)
@@ -339,6 +346,7 @@ def _add_room_ceiling_and_baseboards(
     add_ceilings: bool,
     add_baseboards: bool,
     ceiling_mat_dir: Path | None = None,
+    industrial: bool = False,
 ) -> None:
     """Create visual-only ceiling slab and door-aware baseboards for a room."""
     from scenesmith.photoreal_blender.material_enhancer import (
@@ -363,7 +371,11 @@ def _add_room_ceiling_and_baseboards(
         slab_thickness = 0.08
         ceil_obj = _create_box_object(
             name=f"ceiling_{room_id}",
-            size_xyz=(room_w + wall_thickness * 2.0, room_d + wall_thickness * 2.0, slab_thickness),
+            size_xyz=(
+                room_w + wall_thickness * 2.0,
+                room_d + wall_thickness * 2.0,
+                slab_thickness,
+            ),
             center_xyz=(cx, cy, wall_height + slab_thickness * 0.5),
             collection=ceilings_coll,
             material=ceil_mat,
@@ -376,7 +388,7 @@ def _add_room_ceiling_and_baseboards(
 
     trim_mat = _build_matte_architectural_material(
         name="PhotorealBaseboardTrim",
-        rgba=(0.90, 0.89, 0.86, 1.0),
+        rgba=(0.09, 0.11, 0.13, 1.0) if industrial else (0.90, 0.89, 0.86, 1.0),
         roughness=0.42,
     )
     trim_h = 0.085
@@ -440,6 +452,46 @@ def _add_room_ceiling_and_baseboards(
             )
 
 
+def _add_linear_fixtures(lighting, ceilings) -> None:
+    """Make area emitters visible as flush fixtures, hidden with the ceiling."""
+    for light in lighting.objects:
+        if not light.get("linear_fixture"):
+            continue
+        x, y, z = light.location
+        w, d = light.data.size, light.data.size_y
+        housing = _build_matte_architectural_material(
+            "FixtureHousing", (0.32, 0.34, 0.35, 1.0), 0.46
+        )
+        diffuser = _build_matte_architectural_material(
+            "FixtureDiffuser", (0.9, 0.9, 0.9, 1.0), 0.32
+        )
+        # The matched area light supplies the flux. Only show the luminous
+        # surface to camera and glossy rays to avoid lighting the room twice.
+        bsdf = next(n for n in diffuser.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Emission Color"].default_value = (*light.data.color, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 10.0
+        _create_box_object(
+            light.name + "_housing",
+            (w + 0.04, d + 0.04, 0.05),
+            (x, y, z + 0.055),
+            ceilings,
+            housing,
+        )
+        cover = _create_box_object(
+            light.name + "_diffuser", (w, d, 0.02), (x, y, z + 0.02), ceilings, diffuser
+        )
+        cover.visible_diffuse = False
+
+
+def _placed_room_center(room: dict[str, Any]) -> tuple[float, float]:
+    """Convert the layout's minimum corner to the origin of room-local meshes."""
+    x, y = room.get("position", [0.0, 0.0])
+    return (
+        float(x) + float(room.get("width", 4.0)) / 2,
+        float(y) + float(room.get("depth", 4.0)) / 2,
+    )
+
+
 def _extract_window_portals_from_layout(
     layout_dict: dict[str, Any],
     room_positions: dict[str, tuple[float, float]],
@@ -456,7 +508,7 @@ def _extract_window_portals_from_layout(
 
     for pr in layout_dict.get("placed_rooms", []):
         rid = pr.get("room_id", "")
-        ox, oy = room_positions.get(rid, tuple(pr.get("position", [0.0, 0.0])))
+        ox, oy = room_positions.get(rid, _placed_room_center(pr))
         rw = float(pr.get("width", 4.0))
         rd = float(pr.get("depth", 4.0))
         for wall in pr.get("walls", []):
@@ -471,7 +523,9 @@ def _extract_window_portals_from_layout(
                 ow = float(op.get("width", 1.2))
                 oh = float(op.get("height", 1.2))
                 sill = float(op.get("sill_height", 0.9))
-                along = float(op.get("position_along_wall", 0.0)) + ow * 0.5 - wlen * 0.5
+                along = (
+                    float(op.get("position_along_wall", 0.0)) + ow * 0.5 - wlen * 0.5
+                )
                 wz = sill + oh * 0.5
                 if wdir == "north":
                     wx, wy = ox + along, oy + rd * 0.5 + wall_thickness * 0.25
@@ -501,6 +555,8 @@ def build_photoreal_blend_for_scene(
 ) -> dict[str, Any]:
     """Assemble a pose-locked photorealistic Cycles/AgX ``.blend`` and preview renders."""
     import bpy
+
+    from mathutils import Vector
 
     from scenesmith.photoreal_blender.lighting_and_cameras import (
         add_practical_interior_lights,
@@ -535,9 +591,7 @@ def build_photoreal_blend_for_scene(
         resolved_state_path = next((c for c in candidates if c.exists()), None)
 
     if resolved_state_path is None or not resolved_state_path.exists():
-        raise FileNotFoundError(
-            f"No house_state JSON found under {scene_root}"
-        )
+        raise FileNotFoundError(f"No house_state JSON found under {scene_root}")
 
     state_dict = json.loads(resolved_state_path.read_text(encoding="utf-8"))
     layout_dict = state_dict.get("layout", {})
@@ -570,8 +624,7 @@ def build_photoreal_blend_for_scene(
     room_openings_by_id: dict[str, list[dict[str, Any]]] = {}
     for pr in layout_dict.get("placed_rooms", []):
         rid = pr["room_id"]
-        pos = pr.get("position", [0.0, 0.0])
-        room_positions[rid] = (float(pos[0]), float(pos[1]))
+        room_positions[rid] = _placed_room_center(pr)
         room_dims[rid] = (float(pr.get("width", 4.0)), float(pr.get("depth", 4.0)))
         ops = []
         for w in pr.get("walls", []):
@@ -585,13 +638,25 @@ def build_photoreal_blend_for_scene(
     for rs in layout_dict.get("room_specs", []):
         rid = rs["room_id"]
         room_positions.setdefault(
-            rid, (float(rs.get("position", [0, 0])[0]), float(rs.get("position", [0, 0])[1]))
+            rid,
+            (
+                float(rs.get("position", [0, 0])[0]),
+                float(rs.get("position", [0, 0])[1]),
+            ),
         )
-        room_dims.setdefault(rid, (float(rs.get("width", 4.0)), float(rs.get("length", 4.0))))
+        room_dims.setdefault(
+            rid, (float(rs.get("width", 4.0)), float(rs.get("length", 4.0)))
+        )
 
     wall_height = float(layout_dict.get("wall_height", 2.7))
     wall_thickness = float(layout_dict.get("wall_thickness", 0.05))
     room_materials_cfg = layout_dict.get("room_materials", {})
+    preset_name, preset_params = resolve_lighting_preset(
+        preset_name=config.lighting_preset,
+        scene_prompt=str(layout_dict.get("house_prompt", "")),
+        seed=config.seed,
+    )
+    industrial = preset_name == "industrial_bright" and config.upgrade_materials
 
     room_boxes: list[dict[str, Any]] = []
     furniture_centers: list[tuple[float, float, float]] = []
@@ -636,12 +701,22 @@ def build_photoreal_blend_for_scene(
         # 1. Import room architecture (floor, walls, exterior walls, windows) from room_geometry SDF.
         rg_sdf = _resolve_scene_path(rg.get("sdf_path"), scene_root)
         if rg_sdf and rg_sdf.exists():
+            window_walls = {
+                op["opening_id"]: op["wall_direction"]
+                for op in room_openings_by_id.get(room_id, [])
+                if op.get("opening_type") == "window" and "opening_id" in op
+            }
             for vis in _extract_sdf_visuals(rg_sdf, scene_root):
                 vname = vis["visual_name"]
                 vlow = vname.lower()
                 is_floor = "floor" in vlow
                 is_window = "window" in vlow
                 is_ext_wall = "exterior" in vlow
+                # The cutaway renderer and GLB viewer hide walls by direction.
+                # Keep the glazing with its parent wall in those views.
+                direction = window_walls.get(vname.removesuffix("_visual"))
+                if is_window and direction:
+                    vname = f"{direction}_wall_{vname}"
                 target_coll = (
                     floors_coll
                     if is_floor
@@ -657,7 +732,7 @@ def build_photoreal_blend_for_scene(
                 if not objs:
                     continue
                 imported_object_count += len(objs)
-                if not is_floor and not is_window:
+                if not is_floor:
                     all_wall_objs.extend(objs)
 
                 if config.upgrade_materials:
@@ -679,6 +754,9 @@ def build_photoreal_blend_for_scene(
                         mesh_objects=objs,
                         physical_material=phys_mat,
                         is_window=is_window,
+                        is_floor=is_floor,
+                        coated_wall=industrial
+                        and not (is_floor or is_ext_wall or is_window),
                         ambientcg_dir=acg_dir,
                     )
                 for bobj in objs:
@@ -702,6 +780,7 @@ def build_photoreal_blend_for_scene(
             trim_coll=trim_coll,
             add_ceilings=config.add_ceilings,
             add_baseboards=config.add_baseboards,
+            industrial=industrial,
         )
 
         # 3. Import scene objects (furniture, articulated, wall, ceiling, manipulands, composites).
@@ -724,7 +803,9 @@ def build_photoreal_blend_for_scene(
                             (
                                 f"{room_id}_{oid}_m{idx}",
                                 msdf,
-                                _transform_dict_to_mat4(member.get("transform"), room_offset),
+                                _transform_dict_to_mat4(
+                                    member.get("transform"), room_offset
+                                ),
                                 member,
                             )
                         )
@@ -738,7 +819,9 @@ def build_photoreal_blend_for_scene(
                         (
                             f"{room_id}_{oid}_container",
                             csdf,
-                            _transform_dict_to_mat4(container.get("transform"), room_offset),
+                            _transform_dict_to_mat4(
+                                container.get("transform"), room_offset
+                            ),
                             container,
                         )
                     )
@@ -751,7 +834,9 @@ def build_photoreal_blend_for_scene(
                             (
                                 f"{room_id}_{oid}_fill{idx}",
                                 fsdf,
-                                _transform_dict_to_mat4(fill.get("transform"), room_offset),
+                                _transform_dict_to_mat4(
+                                    fill.get("transform"), room_offset
+                                ),
                                 fill,
                             )
                         )
@@ -764,7 +849,9 @@ def build_photoreal_blend_for_scene(
                         (
                             f"{room_id}_{oid}",
                             sdf_path,
-                            _transform_dict_to_mat4(obj_data.get("transform"), room_offset),
+                            _transform_dict_to_mat4(
+                                obj_data.get("transform"), room_offset
+                            ),
                             metadata,
                         )
                     )
@@ -772,7 +859,8 @@ def build_photoreal_blend_for_scene(
             for item_name, sdf_path, M_world, item_meta in items_to_import:
                 visuals = _extract_sdf_visuals(sdf_path, scene_root)
                 is_articulated = bool(
-                    item_meta.get("is_articulated") or len({v["link_name"] for v in visuals}) > 1
+                    item_meta.get("is_articulated")
+                    or len({v["link_name"] for v in visuals}) > 1
                 )
                 if is_articulated:
                     coll = articulated_coll
@@ -807,21 +895,46 @@ def build_photoreal_blend_for_scene(
                     enhance_object_materials_for_cycles(
                         mesh_objects=item_blender_objs,
                         physical_material=phys_mat,
+                        description=str(obj_data.get("description") or ""),
                     )
                 for bobj in item_blender_objs:
+                    hard_surface = any(
+                        mat
+                        and mat.get("scenesmith_surface")
+                        in {
+                            "steel",
+                            "metal",
+                            "painted_metal",
+                            "aluminum",
+                            "plastic",
+                            "rubber",
+                            "hdpe_plastic",
+                            "wood",
+                            "cardboard",
+                        }
+                        for mat in bobj.data.materials
+                    )
                     apply_smooth_shading_and_bevel(
-                        bobj, is_architectural=False, add_bevel=False
+                        bobj,
+                        add_bevel=hard_surface,
+                        bevel_width_m=0.0012,
                     )
 
                 world_pos = M_world[:3, 3]
-                if otype == "furniture" and item_meta.get("asset_source") != "thin_covering":
-                    furniture_centers.append(
-                        (float(world_pos[0]), float(world_pos[1]), float(world_pos[2]) + 0.5)
+                if (
+                    otype in ("furniture", "manipuland") or item_meta.get("opening_id")
+                ) and item_meta.get("asset_source") != "thin_covering":
+                    bounds = np.asarray(
+                        [
+                            (part.matrix_world @ Vector(c))[:]
+                            for part in item_blender_objs
+                            for c in part.bound_box
+                        ]
                     )
+                    center = (bounds.min(axis=0) + bounds.max(axis=0)) / 2
+                    furniture_centers.append(tuple(map(float, center)))
                 if otype == "ceiling_mounted":
                     # Compute lowest Z of fixture for light placement.
-                    from mathutils import Vector
-
                     min_z = min(
                         (bobj.matrix_world @ Vector(c)).z
                         for bobj in item_blender_objs
@@ -831,24 +944,25 @@ def build_photoreal_blend_for_scene(
                         {
                             "room_id": room_id,
                             "name": obj_data.get("name", item_name),
-                            "position": [float(world_pos[0]), float(world_pos[1]), float(world_pos[2])],
+                            "position": [
+                                float(world_pos[0]),
+                                float(world_pos[1]),
+                                float(world_pos[2]),
+                            ],
                             "z_bottom": float(min_z),
                             "blender_objects": item_blender_objs,
                         }
                     )
 
     # 4. Lighting, World, Cycles OptiX + AgX, and Auto-Cameras.
-    scene_prompt = str(layout_dict.get("house_prompt", ""))
-    preset_name, preset_params = resolve_lighting_preset(
-        preset_name=config.lighting_preset,
-        scene_prompt=scene_prompt,
-        seed=config.seed,
-    )
     configure_cycles_and_agx(
         cfg=config, exposure_offset=float(preset_params.get("exposure", 0.0))
     )
-    setup_physical_world(
-        preset_params=preset_params, hdri_dir=config.hdri_dir, seed=config.seed
+    environment = setup_physical_world(
+        preset_params=preset_params,
+        hdri_dir=config.hdri_dir,
+        seed=config.seed,
+        lighting_collection=lighting_coll,
     )
     portals = _extract_window_portals_from_layout(
         layout_dict=layout_dict,
@@ -862,13 +976,19 @@ def build_photoreal_blend_for_scene(
         ceiling_fixtures=ceiling_fixtures,
         preset_params=preset_params,
     )
+    if config.add_ceilings:
+        _add_linear_fixtures(lighting_coll, ceilings_coll)
     cameras = create_photoreal_cameras(
         cameras_collection=cameras_coll,
         room_boxes=room_boxes,
         furniture_centers=furniture_centers,
+        aspect_ratio=config.preview_resolution[0] / config.preview_resolution[1],
     )
 
     # 5. Pack external textures & save portable .blend.
+    scene = bpy.context.scene
+    scene.render.resolution_x, scene.render.resolution_y = config.preview_resolution
+    scene.render.resolution_percentage = 100
     if config.pack_textures:
         try:
             bpy.ops.file.pack_all()
@@ -896,6 +1016,9 @@ def build_photoreal_blend_for_scene(
         "blend_path": str(blend_path),
         "state_source": str(resolved_state_path),
         "lighting_preset": preset_name,
+        "environment": environment,
+        "samples": config.samples,
+        "resolution": list(config.preview_resolution),
         "imported_meshes": imported_object_count,
         "window_portals": num_portals,
         "interior_lights": num_interior_lights,
@@ -922,7 +1045,11 @@ def run_photoreal_blender_subprocess(
     )
     repo_root = Path(__file__).resolve().parents[2]
     script_path = repo_root / "scripts" / "build_photoreal_blend.py"
-    out_dir = Path(output_dir).resolve() if output_dir else (Path(scene_dir).resolve() / "photoreal")
+    out_dir = (
+        Path(output_dir).resolve()
+        if output_dir
+        else (Path(scene_dir).resolve() / "photoreal")
+    )
 
     cmd = [
         sys.executable,
@@ -932,6 +1059,10 @@ def run_photoreal_blender_subprocess(
         str(out_dir),
         "--samples",
         str(config.samples),
+        "--exposure",
+        str(config.exposure),
+        "--noise-threshold",
+        str(config.noise_threshold),
         "--lighting-preset",
         config.lighting_preset,
         "--width",
@@ -941,6 +1072,10 @@ def run_photoreal_blender_subprocess(
         "--seed",
         str(config.seed),
     ]
+    if not config.use_adaptive_sampling:
+        cmd.append("--no-adaptive-sampling")
+    if not config.use_denoising:
+        cmd.append("--no-denoising")
     if config.hdri_dir:
         cmd.extend(["--hdri-dir", str(config.hdri_dir)])
     if not config.add_ceilings:

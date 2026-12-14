@@ -12,14 +12,16 @@ class PhotorealBlenderConfig:
 
     enabled: bool = True
     engine: str = "CYCLES"
-    samples: int = 96
+    samples: int = 128
     use_adaptive_sampling: bool = True
-    noise_threshold: float = 0.02
+    noise_threshold: float = 0.012
     use_denoising: bool = True
     color_transform: str = "AgX"
     color_look: str = "AgX - Medium High Contrast"
     exposure: float = 0.0
-    lighting_preset: str = "auto"  # auto | daylight_sunny | daylight_overcast | golden_hour | evening_interior | industrial_bright | random
+    lighting_preset: str = (
+        "auto"  # auto | daylight_sunny | daylight_overcast | golden_hour | evening_interior | industrial_bright | random
+    )
     hdri_dir: str | None = None
     seed: int = 42
     add_ceilings: bool = True
@@ -28,7 +30,7 @@ class PhotorealBlenderConfig:
     upgrade_materials: bool = True
     pack_textures: bool = True
     render_previews: bool = True
-    preview_resolution: list[int] = field(default_factory=lambda: [1280, 720])
+    preview_resolution: list[int] = field(default_factory=lambda: [1920, 1200])
     render_depth: bool = False
     state_filename: str = "house_state_settled.json"
 
@@ -36,13 +38,13 @@ class PhotorealBlenderConfig:
     def from_dict(cls, data: dict[str, Any] | None) -> "PhotorealBlenderConfig":
         if not data:
             return cls()
-        res = data.get("preview_resolution", [1280, 720])
+        res = data.get("preview_resolution", cls().preview_resolution)
         return cls(
             enabled=bool(data.get("enabled", True)),
             engine=str(data.get("engine", "CYCLES")),
-            samples=int(data.get("samples", 96)),
+            samples=int(data.get("samples", cls.samples)),
             use_adaptive_sampling=bool(data.get("use_adaptive_sampling", True)),
-            noise_threshold=float(data.get("noise_threshold", 0.02)),
+            noise_threshold=float(data.get("noise_threshold", cls.noise_threshold)),
             use_denoising=bool(data.get("use_denoising", True)),
             color_transform=str(data.get("color_transform", "AgX")),
             color_look=str(data.get("color_look", "AgX - Medium High Contrast")),

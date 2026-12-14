@@ -684,6 +684,33 @@ python -m pydrake.visualization.model_visualizer \
 
 This opens an interactive 3D viewer in the browser where you can inspect object placement, collision geometry, articulated joints, and scene structure at any render checkpoint.
 
+### Render a saved scene in Blender
+
+From the repository root, render a saved SceneSmith layout and its existing
+objects without regenerating the meshes or running simulation again.
+
+```sh
+python scripts/build_photoreal_blend.py outputs/RUN/scene_000 \
+    --lighting-preset auto
+```
+
+Open `photoreal/house_photoreal.blend` or the PNGs in `photoreal/renders/`.
+The builder prefers settled poses. It keeps visual changes in the Blender
+export so the simulation meshes and contacts stay unchanged. Set
+`experiment.photoreal_blender.enabled=true` to build it during generation.
+
+Cycles uses adaptive sampling up to 128 samples at 1920 × 1200. For a quick
+preview add `--samples 16 --width 960 --height 600`. Use `--no-render` to
+save only the Blender file. Choose a separate folder with `--output` to
+retain an earlier render.
+
+The industrial preset uses a bundled [Factory Yard environment](scenesmith/photoreal_blender/environments/README.md),
+linear ceiling lights and two-tone plaster. Pass `--hdri-dir` with an HDR
+or EXR file or folder to supply another environment. Surface refinement
+preserves imported PBR maps. When maps are missing, it estimates finishes
+from material labels, description, color and part names. Use
+`--no-material-upgrade` to keep imported materials.
+
 ### Portable House Scenes
 
 Final combined house scenes use `package://scene/` URIs for portability. These scenes
